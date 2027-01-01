@@ -145,6 +145,7 @@ priv struct CdpPageConfig {
     sandbox_targets: bool = false
     /// Frames don't wait for the ticks of a screen: `--disable-frame-rate-limit`.
     fast_frames: bool = false
+    refresh_hz: u64 = 0
     width: u32 = 800
     height: u32 = 600
     user_agent: str = ""

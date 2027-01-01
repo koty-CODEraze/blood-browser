@@ -282,6 +282,7 @@ priv const FAST_FRAME_NS: u64 = 1_000_000
 priv fn page_options_of(c: CdpPageConfig) -> web.PageOptions {
     let o = web.PageOptions { memory_limit: c.memory_limit, native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true }
     if c.fast_frames { o.frame_ns = FAST_FRAME_NS }
+    else if c.refresh_hz>=30 && c.refresh_hz<=240 { o.frame_ns=(1000000000u64+c.refresh_hz/2)/c.refresh_hz }
     o
 }
 
@@ -395,6 +396,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     let poll_press = false
     // A screen shows a new document at its next frame, not in the middle of
     // its first events. Loading asks for what styles name by itself.
+    let display_tick=if config.refresh_hz>=30 && !config.fast_frames { page.host.o.frame_ns } else { 16_000_000u64 }
     let drawn = std.perf.now_ns()
     let ticket: u64 = 0
     let damaged = false
@@ -461,13 +463,13 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
             if idle {
                 // As often as a screen would show it.
                 let now = std.perf.now_ns()
-                if now >= drawn + 16_000_000 {
+                if now >= drawn + display_tick {
                     let changed = page.present()
                     // A page that is slow to draw is drawn less often: most of the time is for scripts.
                     let after = std.perf.now_ns()
                     drawn = after + 3 * (after - now)
                     if changed { continue }
-                } else { look = std.num.min(look, drawn + 16_000_000) }
+                } else { look = std.num.min(look, drawn + display_tick) }
             }
             take_turn(mut line, rest, mut page, if idle { look } else { std.perf.now_ns() + 1_000_000 })
         }

@@ -45,7 +45,7 @@ expected={
  'cdp_axtree.blood': '794257fb703d6d4fa72f60796c0fce92264056f781e632f465c87e82601dfec5',
  'cdp_capture.blood': 'd43f16d61050fcab9b95d04043a39bf7478b5302223954141a2ef4c38fb4014d',
  'cdp_checkpoint.blood': 'bd83ccbce673835d8c90ed321bb4b01fab3db9567f5baa8b18410bb89c8d16f2',
- 'cdp_cli.blood': 'daa09dbe84393460bec01c6c6a98376ccf178e334c02123bdc790bb23b239f9f',
+ 'cdp_cli.blood': '284d9553025acd7594e8fa9e7d87bbcd09c29b2a7dddf9e14baf3b17bfdeb83a',
  'cdp_commands.blood': '6d341cff1464b74517400ca510f8474781a29c65372e3faf9f240e424e260517',
  'cdp_console.blood': '14652757885f1a3a460a4e5c55af7721fe5740c6d08aca9d83369eb96850e01b',
  'cdp_cookies.blood': '1c6d00b6ee2a38b4aa8a53e1d40638a4e45266960a14abcc07ddcc429e0b8721',
@@ -57,7 +57,7 @@ expected={
  'cdp_emulation.blood': '8db73b731f2da5b16991c484bf89bf944dba1918e85d7b3b5df297ae193cce5b',
  'cdp_fetch.blood': 'f2e59d656c4f4e1dc93208e89f6a7638e18a7022cbcd7e3cbb1ce04da8c6db68',
  'cdp_frames.blood': '0a6390c1b6c4790a32dbcb4799da6ba5123f6cdf23b74c3cd330b218ac242b17',
- 'cdp_front.blood': '8bbe2e7607a5eb85f17d9af458f3698e84daee622d179cfd31da4e66d81ae765',
+ 'cdp_front.blood': 'b9f98e3b8ce93e5bd28d2bf044ffbdcf24905e928bbb1eaaf217003adf5bd248',
  'cdp_heap.blood': '8c2a48b94edc7dab3e3a4a6408903b739b9bb1c26b1a6d24453bc1ed6bd30871',
  'cdp_input.blood': '241088b3dc468331e5f5eea943a32064f3aa93bc896ed03649c717c37b41fa66',
  'cdp_json.blood': '8b2d83eff48ed7aa7d2b045f4fd0548d5f5c0b6d7d0aee1e6fcd2ac5277e2775',
@@ -66,7 +66,7 @@ expected={
  'cdp_net.blood': '3825fc6323e92e95e18ce81426ae9fc22a9d898076301acf834e926627b145f8',
  'cdp_objects.blood': '079aea04dc30dcc7bd73aa7cf61140b4d5525c2768e51925854519bcc5d3609e',
  'cdp_observation.blood': '02835c01e59246d41eaf9a325b5769a1583df27ddedd1385244bed610296393b',
- 'cdp_page.blood': '9e94588dd791ee0af39bc66c2337516958b0aebc1d24fa02e88722bfbb76a76b',
+ 'cdp_page.blood': '99020459e80d9a24c106de038c4054d0d5054d3ec125c500957552cf4339f734',
  'cdp_permissions.blood': 'd78328b6744667f463bdd7a29a179cb759d3aeb8822daf45be842ff5f615e2f7',
  'cdp_pool.blood': 'b5ded8c05330e46617cd04e12e91e5cff9d400600fa0165bc40fab114d522c5e',
  'cdp_runtime.blood': '29ca800e51ce2ddbe9c80facb6571c52b6347d2cf07edd0b0b77ba37379b2772',
@@ -173,11 +173,11 @@ def edit(name,s):
   s=s.replace('cover: Coverage { used: Set.new() }, trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, ','')
   s=s.replace(' || c.trace.on && c.trace.session == n','')
  if name=='main':return s.replace('cdp_serve(move cfg)?','serve_profile(move cfg,"")?')
- if name=='cdp_front':return cut(s,(659,668),(283,283),(286,286),(329,329),(515,515),(698,703),(732,732),(526,526),(528,541),(717,721),(828,828),(832,832),(835,845),(850,850),(891,898),(925,929),(959,975),(977,977),change={722:'            if peer < f.peers.len() && f.peers[peer].fd >= 0 {',901:'    let env: Vec<str> = []',949:'        let fd:i32 = 3',951:'        p.out = 4'})
+ if name=='cdp_front':return cut(s,(660,669),(284,284),(287,287),(330,330),(516,516),(699,704),(733,733),(527,527),(529,542),(718,722),(829,829),(833,833),(836,846),(851,851),(892,899),(926,930),(960,976),(978,978),change={723:'            if peer < f.peers.len() && f.peers[peer].fd >= 0 {',902:'    let env: Vec<str> = []',950:'        let fd:i32 = 3',952:'        p.out = 4'})
  if name=='cdp_target':return cut(s,(345,356),(51,51),(121,121),(128,128),(200,203),(367,377),change={75:'    let page = f.cfg.page.clone()'})
  if name=='cdp_download':return cut(s,(148,148),(170,170))
  if name=='cdp_frames':return cut(s,(244,244))
- if name=='cdp_page':return cut(s,(41,42),(81,82),(127,127),(187,187),(429,436),(662,662),(677,682),(726,729),(731,732),(265,265),(269,269),(275,275),(328,337),(414,415),(425,425),(635,640),(649,657),change={634:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
+ if name=='cdp_page':return cut(s,(41,42),(81,82),(127,127),(187,187),(431,438),(664,664),(679,684),(728,731),(733,734),(265,265),(269,269),(275,275),(329,338),(416,417),(427,427),(637,642),(651,659),change={636:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
  if name=='cdp_commands':return cut(s,(9,10),(14,18),(24,24),(34,34),(57,60))
  return s
 rx=re.compile(r'(?m)^(?:(?://[^\n]*|@[^\n]*)\n)*(?:(?:(?:pub|priv) )?(?:linear |shareable extern )?(fn|const|struct|enum|layer|service) (\w+(?:\.\w+)?)|test ")')

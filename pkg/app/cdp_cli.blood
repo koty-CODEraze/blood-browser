@@ -118,6 +118,11 @@ priv fn cdp_config(args: [str], secret: str) -> CdpConfig fails { ApiError } {
             "--disable-back-forward-cache" => c.page.history_cache = false
             "--enable-back-forward-cache" => c.page.history_cache = true
             "--disable-frame-rate-limit" => c.page.fast_frames = true
+            "--display-refresh-hz" => {
+                let hz=number_in(name,value,240)?
+                if hz<30 { fail bad("Display rate must be between 30 and 240 Hz") }
+                c.page.refresh_hz=hz
+            }
             "--site-per-process" => c.page.frame_targets = true
             "--enable-features" | "--disable-features" => {
                 for part in value.split(",") {

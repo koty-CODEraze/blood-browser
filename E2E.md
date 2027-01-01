@@ -87,3 +87,16 @@ absolute deadline still apply. If a deadline expires during parallel work,
 the draw reports failure without committing an incomplete band. The partial
 image of a failed draw may therefore differ from the serial renderer.
 Performance.getMetrics reports Work-glTaskWidth and Work-glBandDraws.
+
+## Optional display cadence
+
+Pass `--display-refresh-hz=120` as a single browser argument to model a 120 Hz
+display. Integer rates from 30 to 240 are supported. The default stays at
+60 Hz. The separate `--disable-frame-rate-limit` switch takes precedence.
+Wall time and timers still run in real time. Animation callbacks may fire
+more often, changing CPU load and timing-sensitive outcomes. Record the
+display rate with benchmark results.
+
+With the Playwright dependency installed in tests/cdp, run
+`node tests/cdp/pipe-refresh.mjs /path/to/blood-e2e --display-refresh-hz=120`
+to check timestamps, cancellation, a timer and a moving button.
