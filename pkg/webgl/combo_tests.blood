@@ -1,0 +1,33 @@
+namespace webgl
+
+test "combined dispatch preserves intermediate registers and fuel on mixed quads" {
+    let source = "precision highp float;varying vec3 v;void main(){float h=fract(sin(dot(v,vec3(3.1,23.8,7.7)))*8191.3);gl_FragColor=vec4(h);}"
+    let .Ok(s) = try compile(source,false) else { assert false;return }
+    assert s.code.any({ op => op.op is .Dot3 })
+    assert s.code.any({ op => op.op is .SinFract })
+    let .Ok(original) = try compile(source,false) else { assert false;return }
+    for op in mut original.code {
+        if op.op is .Dot3 { op.op = .Mul }
+        if op.op is .SinFract { op.op = .Sin }
+    }
+    let a = machine(s)
+    let b = machine(s)
+    let fa:i64 = 100000000
+    let fb:i64 = fa
+    for j in 0..1024 {
+        let x = (j.to_f32()-512.0)*0.21
+        for v in s.vars { if v.name == "v" {
+            for d in 0u32..3 {
+                let val = std.simd.f32x4.from_array([x+d.to_f32(),-x,0.0,std.f32.from_bits(2147483648)])
+                a.r[v.v.at+d] = val
+                b.r[v.v.at+d] = val
+            }
+        } }
+        assert run(mut a,s,Textures {},mut fa)
+        assert run(mut b,original,Textures {},mut fb)
+        assert fa == fb
+        for k in 0..a.r.len() {
+            for i in 0..4 { assert a.r[k].to_array()[i].to_bits()==b.r[k].to_array()[i].to_bits() }
+        }
+    }
+}

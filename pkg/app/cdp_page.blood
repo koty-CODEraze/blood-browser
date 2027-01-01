@@ -389,6 +389,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     c.committed(page, 0)
     let tabs: Vec<Cdp> = [move c]
     let quit = false
+    let poll_press = false
     // A screen shows a new document at its next frame, not in the middle of
     // its first events. Loading asks for what styles name by itself.
     let drawn = std.perf.now_ns()
@@ -431,6 +432,25 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
             })
         }
         if new_windows(mut tabs, mut page) { continue }
+        // Give an already queued continuation of a press one nonblocking
+        // read before running another task. No waiting, no pointer capture:
+        // a later release still hits whatever is actually under the pointer.
+        if poll_press && page.host.tools.wire.is_empty() {
+            if !relayed(page) {
+                Replies.poll(mut line, rest, mut page.host.tools.wire)
+            } else if page.host.backlog.is_empty() {
+                // Once the page has used the relay the reader thread owns
+                // the descriptor. An already delivered input command now
+                // waits on the I/O queue, not on the original socket.
+                // Dequeue at most one event, preserving unrelated I/O order.
+                if move page.host.io.next(0) is .Some(ev) {
+                    if ev is .WsMessage { id, .. } && id.raw == net.WIRE.raw {
+                        page.host.on_event(move ev)
+                    } else { page.host.backlog.push(move ev) }
+                }
+            }
+        }
+        poll_press = false
         if page.host.tools.wire.is_empty() {
             // What came up for a window already looked at can't wait for the next event.
             let idle = page.host.tools.events.is_empty() && (page.host.tops.is_empty() || page.host.io.tap.notes.is_empty())
@@ -465,7 +485,9 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
             // let it steal Start or Head using the previous pass's list.
             if t == 0 && tabs.len() > 1 { other_requests(mut tabs) }
             use_tab(mut tabs[t], mut page)
+            let was_down = tabs[t].input.pressed_doc.is_some()
             wire_frame(mut tabs[t], mut page, frames[i])
+            if !was_down && tabs[t].input.pressed_doc.is_some() && i + 1 == frames.len() { poll_press = true }
             // Clients send a row of settings at once. Answer them in one write.
             if i + 1 < frames.len() && brief_command(frames[i + 1]) && tabs[t].tx.len() < 16384 { continue }
             send_reply(mut tabs[t], page.host.tools)

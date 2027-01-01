@@ -1,0 +1,24 @@
+namespace paint
+
+test "foreignObject geometry follows viewBox, child CSS and percentage viewport" {
+    let d = dom.Document.new()
+    let html = d.create_element("html")
+    d.append(d.root,html)
+    let svg = element(mut d,html,"svg",[("viewBox","0 0 150 75")])
+    let foreign = element(mut d,svg,"foreignObject",[("x","10"),("y","5"),("width","80%"),("height","80%")])
+    let div = d.create_element("div")
+    d.append(foreign,div)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    for (style,width) in [("width:100px;height:40px",100.0f32),("width:70px;height:40px",70.0),("width:50%;height:40px",60.0)] {
+        d.set_attr(div,base.atom.STYLE,style)
+        let st = e.style_all(mut d)
+        let (m,r) = svg_space(d,st,svg,foreign,rect(0.0,0.0,300.0,150.0),true)
+        assert r.w == 120.0 && r.h == 60.0
+        assert m.apply(r.x,r.y).x == 20.0 && m.apply(r.x,r.y).y == 10.0
+        let tree = foreign_tree(d,foreign,st,mut db,r,2.0)
+        let k = tree.of_node[div.ix]
+        assert k != layout.NONE
+        assert tree.boxes[k].w == width && tree.boxes[k].h == 40.0
+    }
+}

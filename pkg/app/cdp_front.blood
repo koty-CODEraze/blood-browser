@@ -17,6 +17,7 @@ priv struct Peer {
     tag: u64 = 0
     ws: bool = false
     pipe: bool = false
+    pipe_scanned: u64 = 0
     rx: std.bytes.Bytes
     tx: std.bytes.Bytes
     sent: u64 = 0
@@ -540,12 +541,19 @@ priv fn read_peer(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.s
     }
 }
 
+/// Partial CDP frames only grow between reads. A consumed frame resets the
+/// offset, so a second message in the same read always starts at byte zero.
+priv fn pipe_end(data: [u8], scanned: u64) -> u64 {
+    std.bytes.find_byte(data, scanned, data.len(), 0)
+}
+
 /// Messages on `--remote-debugging-pipe` end with a zero byte.
 priv fn read_pipe(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     while f.peers[i].fd >= 0 {
         let n = f.peers[i].rx.len()
-        let end = std.bytes.find_byte(f.peers[i].rx.view_range(0, n), 0, n, 0)
-        if end == n { return }
+        let end = pipe_end(f.peers[i].rx.view_range(0, n), f.peers[i].pipe_scanned)
+        if end == n { f.peers[i].pipe_scanned = n; return }
+        f.peers[i].pipe_scanned = 0
         let body = std.slice.to_vec(f.peers[i].rx.view_range(0, end))
         f.peers[i].rx.consume(end + 1)
         client_message(mut f, i, move body)

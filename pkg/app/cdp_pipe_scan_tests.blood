@@ -1,0 +1,25 @@
+namespace app
+
+test "CDP pipe resumes on fragmented reads and resets on NUL" {
+    let rx = std.bytes.Bytes.new()
+    assert pipe_end(rx.view_of(),0) == 0
+    rx.push_bytes("{")
+    let scanned = pipe_end(rx.view_of(),0)
+    assert scanned == 1
+    rx.push_bytes("}")
+    rx.push_byte(0)
+    rx.push_bytes("[]")
+    rx.push_byte(0)
+    rx.push_byte(0)
+    rx.push_bytes("abc")
+    let end = pipe_end(rx.view_of(),scanned)
+    assert end == 2
+    rx.consume(end + 1)
+    assert pipe_end(rx.view_of(),0) == 2
+    rx.consume(3)
+    assert pipe_end(rx.view_of(),0) == 0
+    rx.consume(1)
+    assert pipe_end(rx.view_of(),0) == 3
+    rx.push_byte(0)
+    assert pipe_end(rx.view_of(),3) == 3
+}

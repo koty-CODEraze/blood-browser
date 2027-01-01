@@ -103,10 +103,14 @@ priv fn place_node(g: Svg, mut db: fonts.FontDb, n: base.NodeId, old: Pen, at: b
 
 /// How to get from the coordinates inside `n` to those of `area`, where `<svg>` element `root` is shown.
 pub fn svg_matrix(d: dom.Document, styles: css.Styles, root: base.NodeId, n: base.NodeId, area: base.Rect) -> base.Affine {
+    svg_space(d,styles,root,n,area,false).0
+}
+
+pub fn svg_space(d: dom.Document, styles: css.Styles, root: base.NodeId, n: base.NodeId, area: base.Rect, foreign:bool) -> (base.Affine,base.Rect) {
     let images = Images { by_url: Map.new(), items: [] }
     let g = Svg { d, root, css: .Some(styles), images }
     let src = view_box(d,root) ?? rect(0.0,0.0,area.w,area.h)
-    if src.is_empty() || area.is_empty() { return base.IDENTITY }
+    if src.is_empty() || area.is_empty() { return (base.IDENTITY,rect(0.0,0.0,0.0,0.0)) }
     let t = aspect(src,area,attr(d,root,"preserveAspectRatio"))
     let size = base.Size { w: src.w, h: src.h }
     let way: Vec<base.NodeId> = []
@@ -125,10 +129,10 @@ pub fn svg_matrix(d: dom.Document, styles: css.Styles, root: base.NodeId, n: bas
         if d.atoms.text(d.at(n).name) == "svg" {
             let dest = rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),length(svg_property(g,n,css.prop.WIDTH,"width"),size.w,size.w),length(svg_property(g,n,css.prop.HEIGHT,"height"),size.h,size.h))
             let src = view_box(d,n) ?? rect(0.0,0.0,dest.w,dest.h)
-            if dest.is_empty() || src.is_empty() { return t }
+            if dest.is_empty() || src.is_empty() { return (t,rect(0.0,0.0,0.0,0.0)) }
             t = t.mul(aspect(src,dest,attr(d,n,"preserveAspectRatio")))
             size = base.Size { w: src.w, h: src.h }
         }
     }
-    t
+    (t,if foreign { foreign_rect(g,n,size) } else { area })
 }

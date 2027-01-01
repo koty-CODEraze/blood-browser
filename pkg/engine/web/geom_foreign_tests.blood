@@ -1,0 +1,13 @@
+namespace web
+
+test "foreignObject HTML reports local sizes, viewport bounds and observer updates" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt,"<!doctype html><body style='margin:0'><svg width='300' height='150' viewBox='0 0 150 75'><foreignObject x='10' y='5' width='80%' height='80%'><div style='transform-origin:0 0;transform:scale(0.5)'><div id='box' style='width:100px;height:40px;padding:2px;border:1px solid red'></div></div></foreignObject></svg>")
+    assert run(mut rt,"var el=document.getElementById('box'),sizes=[]; new ResizeObserver(([e])=>sizes.push(e.contentRect.width)).observe(el); function read(){let r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height,el.offsetWidth,el.clientWidth,el.checkVisibility()].join()} read()") == "20,10,106,46,106,104,true"
+    run_frame(mut rt,[],16.0)
+    assert run(mut rt,"el.style.width='70px';read()") == "20,10,76,46,76,74,true"
+    run_frame(mut rt,[],32.0)
+    assert run(mut rt,"sizes.join()") == "100,70"
+    assert run(mut rt,"el.parentElement.parentElement.style.display='none';read()") == "0,0,0,0,0,0,false"
+}

@@ -22,13 +22,16 @@ priv fn moved(x: f32, y: f32) -> base.Affine { base.Affine { e: x, f: y, ..base.
 
 /// A box's own transform about its origin, in coordinates that start at its border box.
 priv fn own_transform(h: Host, b: u32) -> Option<base.Affine> {
-    let x: view layout.LBox = h.view.tree.boxes[b]
-    if x.style >= h.view.styles.pool.len() { return .None }
-    let s: view css.ComputedStyle = h.view.styles.pool[x.style]
+    tree_transform(h.view.styles,h.view.tree,b)
+}
+priv fn tree_transform(styles:css.Styles,tree:layout.Tree,b:u32) -> Option<base.Affine> {
+    let x: view layout.LBox = tree.boxes[b]
+    if x.style >= styles.pool.len() { return .None }
+    let s: view css.ComputedStyle = styles.pool[x.style]
     if s.transform.is_empty() || x.kind is .Inline || x.kind is .Text || x.node.is_none() { return .None }
-    let ox = h.view.styles.resolve(s.transform_origin.0, x.w)
-    let oy = h.view.styles.resolve(s.transform_origin.1, x.h)
-    .Some(moved(ox, oy).mul(ops_matrix(h.view.styles, s.transform, x.w, x.h)).mul(moved(0.0 - ox, 0.0 - oy)))
+    let ox = styles.resolve(s.transform_origin.0, x.w)
+    let oy = styles.resolve(s.transform_origin.1, x.h)
+    .Some(moved(ox, oy).mul(ops_matrix(styles, s.transform, x.w, x.h)).mul(moved(0.0 - ox, 0.0 - oy)))
 }
 priv fn is_fixed(h: Host, b: u32) -> bool {
     let s = h.view.tree.boxes[b].style
@@ -38,17 +41,20 @@ priv fn is_fixed(h: Host, b: u32) -> bool {
 /// From coordinates that start at the border box of `b` to those of the box `top` (which must be an
 /// origin of it), or with `NONE` to the viewport.
 pub fn box_matrix(h: Host, b: u32, top: u32) -> base.Affine {
+    tree_matrix(h.view.styles,h.view.tree,b,top,h.view.scroll.x,h.view.scroll.y)
+}
+priv fn tree_matrix(styles:css.Styles,tree:layout.Tree,b:u32,top:u32,sx:f32,sy:f32) -> base.Affine {
     let m = base.IDENTITY
     let at = b
     while at != top {
-        if own_transform(h, at) is .Some(t) { m = t.mul(m) }
-        m = moved(h.view.tree.boxes[at].x, h.view.tree.boxes[at].y).mul(m)
-        let o = h.view.tree.boxes[at].origin
+        if tree_transform(styles,tree,at) is .Some(t) { m = t.mul(m) }
+        m = moved(tree.boxes[at].x, tree.boxes[at].y).mul(m)
+        let o = tree.boxes[at].origin
         if o == layout.NONE { break }
         if o == 0 {
             // Fixed boxes already track the viewport in page coordinates.
-            if top == layout.NONE { m = moved(0.0 - h.view.scroll.x, 0.0 - h.view.scroll.y).mul(m) }
-        } else { m = moved(0.0 - h.view.tree.boxes[o].scroll_x, 0.0 - h.view.tree.boxes[o].scroll_y).mul(m) }
+            if top == layout.NONE { m = moved(0.0 - sx, 0.0 - sy).mul(m) }
+        } else { m = moved(0.0 - tree.boxes[o].scroll_x, 0.0 - tree.boxes[o].scroll_y).mul(m) }
         at = o
     }
     m
@@ -312,7 +318,11 @@ pub fn HTMLElement_offset_top(mut rt: js.Runtime, this: base.NodeId) -> i32 { wh
 /// Border box size without transforms, rounded as `offsetWidth` is.
 priv fn offset_size(mut h: Host, n: base.NodeId) -> (i32, i32) {
     let b = geometry_box(mut h,n,"offset size")
-    if b == layout.NONE { return (0, 0) }
+    if b == layout.NONE {
+        let .Some(inner) = foreign_metrics(mut h,n) else { return (0,0) }
+        let zoom = local_zoom(h,n)
+        return (whole(inner.size.border.w/zoom),whole(inner.size.border.h/zoom))
+    }
     let z = local_zoom(h,n)
     if h.view.tree.boxes[b].kind is .Inline | .Text | .Break {
         let r = bounds_of(frag_rects(h, b, line_owner(h, b)))
@@ -412,6 +422,9 @@ pub fn Element_client_width(mut rt: js.Runtime, this: base.NodeId) -> i32 {
     if viewport && rt.host.o.layout_mode is .Demand | .Batch { sync_frame_viewport(mut rt.host); return whole(rt.host.view.size.w) }
     let b = geometry_box(mut rt.host,this,if viewport { "viewport" } else { "client size" })
     if viewport { return whole(rt.host.view.size.w) }
+    if b == layout.NONE && foreign_metrics(mut rt.host,this) is .Some(inner) {
+        return whole(inner.client.w/local_zoom(rt.host,this))
+    }
     if !has_padding_box(rt.host, b) { return 0 }
     let x: view layout.LBox = rt.host.view.tree.boxes[b]
     whole((x.client_width())/local_zoom(rt.host,this))
@@ -421,6 +434,9 @@ pub fn Element_client_height(mut rt: js.Runtime, this: base.NodeId) -> i32 {
     if viewport && rt.host.o.layout_mode is .Demand | .Batch { sync_frame_viewport(mut rt.host); return whole(rt.host.view.size.h) }
     let b = geometry_box(mut rt.host,this,if viewport { "viewport" } else { "client size" })
     if viewport { return whole(rt.host.view.size.h) }
+    if b == layout.NONE && foreign_metrics(mut rt.host,this) is .Some(inner) {
+        return whole(inner.client.h/local_zoom(rt.host,this))
+    }
     if !has_padding_box(rt.host, b) { return 0 }
     let x: view layout.LBox = rt.host.view.tree.boxes[b]
     whole((x.h - x.border.t - x.border.b)/local_zoom(rt.host,this))

@@ -1,0 +1,40 @@
+namespace web
+
+priv struct ForeignMetrics { rect:base.Rect, size:Measured, client:base.Size }
+
+priv fn foreign_metrics(mut h:Host,n:base.NodeId) -> Option<ForeignMetrics> {
+    if n.is_none() || !(h.doc.at(n).kind is .Element) || h.doc.at(n).ns is .Svg { return .None }
+    let owner = h.doc.at(n).parent
+    while owner.is_some() && !(h.doc.at(owner).ns is .Svg) { owner = h.doc.at(owner).parent }
+    if owner.is_none() || h.doc.atoms.text(h.doc.at(owner).name) != "foreignObject" { return .None }
+    let top = svg_top(h.doc,owner)
+    if top.is_none() || top.ix >= h.view.tree.of_node.len() { return .None }
+    let b = h.view.tree.of_node[top.ix]
+    if b == layout.NONE { return .None }
+    let at = owner
+    while at != top {
+        let id = style_of(h,at)
+        if id < h.view.styles.pool.len() && h.view.styles.pool[id].display is .None { return .None }
+        at = h.doc.at(at).parent
+    }
+    let outer: view layout.LBox = h.view.tree.boxes[b]
+    let area = base.Rect { x:outer.border.l+outer.padding.l, y:outer.border.t+outer.padding.t,
+        w:outer.w-outer.border.l-outer.border.r-outer.padding.l-outer.padding.r,
+        h:outer.h-outer.border.t-outer.border.b-outer.padding.t-outer.padding.b }
+    let (svg,r) = paint.svg_space(h.doc,h.view.styles,top,owner,area,true)
+    if r.is_empty() { return .None }
+    let matrix = box_matrix(h,b,layout.NONE).mul(svg).mul(moved(r.x,r.y))
+    let scale = h.o.scale * std.f32.sqrt(std.f32.abs(matrix.a*matrix.d-matrix.b*matrix.c))
+    // Only solve on a DOM read that cannot use the published outer boxes.
+    // No raster work and no retained document-sized node table per thumbnail.
+    let tree = paint.foreign_tree(h.doc,owner,h.view.styles,mut h.db,r,scale)
+    if tree.cut { return .None }
+    if n.ix >= tree.of_node.len() { return .None }
+    let k = tree.of_node[n.ix]
+    if k == layout.NONE { return .None }
+    let x: view layout.LBox = tree.boxes[k]
+    if x.kind is .Inline | .Text | .Break { return .None }
+    let local = tree_matrix(h.view.styles,tree,k,layout.NONE,0.0,0.0)
+    .Some(ForeignMetrics { rect:map_bounds(matrix.mul(local),base.Rect { x:0.0,y:0.0,w:x.w,h:x.h }),
+        size:measured_box(h,n,x),client:base.Size { w:x.client_width(),h:x.h-x.border.t-x.border.b } })
+}

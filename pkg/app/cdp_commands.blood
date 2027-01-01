@@ -78,6 +78,11 @@ priv fn switches(mut c: Cdp, p: web.Page, session: u32, domain: str, method: str
             for i in 0..c.sess.len() { if c.sess[i].ix == session { c.sess[i].metrics = method == "Performance.enable" } }
             .Some("{}")
         }
+        "Performance.getInputLog" => {
+            let out: Vec<str> = []
+            if !p.host.o.trace_turns { for e in p.host.clock.turns { out.push("[${e.1},${e.0}]") } }
+            .Some("{\"events\":[${std.text.join(out, ",")}]}")
+        }
         "Performance.getMetrics" => .Some("{\"metrics\":${page_metrics(p)}}")
         // This browser has no page-level security assessment yet. Do not claim
         // subscription success: callers need an explicit error rather than waiting
@@ -213,8 +218,6 @@ priv fn page_domain(mut c: Cdp, mut p: web.Page, session: u32, id: i64, method: 
             let n = c.add_world(f, name, false)
             return .Some("{\"executionContextId\":$n}")
         }
-        "Page.captureScreenshot" => return .Some(capture(mut c, mut p, v)?)
-        "Page.printToPDF" => return .Some(print_pdf(mut c, mut p, v, j_bool(v, "generateDocumentOutline", false))?)
         "Page.getLayoutMetrics" => {
             p.host.ensure_layout()
             let vw = p.host.inner_size().w.to_f64()
@@ -263,7 +266,6 @@ priv fn page_domain(mut c: Cdp, mut p: web.Page, session: u32, id: i64, method: 
         | "Page.setSPCTransactionMode" | "Page.setRPHRegistrationMode" => {}
         "Page.setBypassCSP" => p.host.tools.no_policies = j_bool(v, "enabled", false)
         "Page.crash" => { assert false }
-        "Page.startScreencast" | "Page.stopScreencast" | "Page.screencastFrameAck" => return .Some(cast_command(mut c, session, method, v)?)
         _ => fail unknown(method)
     }
     .Some("{}")

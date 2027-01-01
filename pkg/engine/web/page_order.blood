@@ -56,6 +56,14 @@ priv fn collect_ready(mut h: Host) {
 
 /// Trace only local sequence numbers and event classes. A separate buffer
 /// avoids quadratic stage lookup. No URLs, markup, stack or script data.
+// Local diagnostics, no script content, URL, or key values. Serialize only
+// after the gesture so observers and event dispatch never wait for CDP.
+priv fn input_note(mut h: Host, kind: u32, id: u32) {
+    if !h.tools.on || h.o.trace_turns || h.clock.turns.len() >= 4096 { return }
+    let age = now().saturating_sub(h.clock.birth) / 1000
+    h.clock.turns.push(("$kind,$id,${h.doc.version},${h.view.scroll.y.to_i32()}",age))
+}
+
 priv fn mark_turn(mut h: Host, kind: str, id: u64) {
     if !h.o.trace_turns || h.clock.turns.len() >= 8192 { return }
     let sequence = h.clock.turns.len()

@@ -25,6 +25,7 @@ priv fn svg_shapes(mut h: Host, top: base.NodeId) -> (Vec<paint.SvgPlace>, base.
 
 /// The rectangle of an element that has no box of its own but shows something.
 priv fn inside_rect(mut h: Host, n: base.NodeId) -> Option<base.Rect> {
+    if foreign_metrics(mut h,n) is .Some(inner) { return .Some(inner.rect) }
     let top = svg_top(h.doc, n)
     if top.is_some() {
         let (list, m) = svg_shapes(mut h, top)

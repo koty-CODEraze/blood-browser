@@ -240,6 +240,7 @@ priv fn intersection_step(mut rt: js.Runtime, stamp: f64) {
     for o in list {
         let q = std.mem.take(mut rt.host.slots.intersection_observer.at[o.ix].queue)
         if q.is_empty() { continue }
+        input_note(mut rt.host, 4, o.ix)
         let f = io(rt, o).callback
         let me = wrap_intersection_observer(mut rt, o)
         let entries = rt.new_array(q)

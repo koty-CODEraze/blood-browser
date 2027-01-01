@@ -177,6 +177,28 @@ priv fn optimize(mut s: Stage) {
     if !s.vertex {
         s.sets_depth = uses_of(s).writes[17] != 0
         draw_constants(mut s)
+        let k = s.per_draw
+        while k + 3 < s.code.len() {
+            let a = s.code[k]
+            if a.op is .Mul {
+                let b = s.code[k+1]
+                let c = s.code[k+2]
+                if b.op is .Mad && c.op is .Mad && b.c == a.dst && c.c == b.dst {
+                    s.code[k].op = .Dot3
+                }
+            }
+            if a.op is .Sin {
+                let b = s.code[k+1]
+                let c = s.code[k+2]
+                let d = s.code[k+3]
+                if b.op is .Mul && c.op is .Floor && d.op is .Sub &&
+                    b.a == a.dst && b.b != a.dst && c.a == b.dst && c.dst != b.dst &&
+                    d.a == b.dst && d.b == c.dst {
+                    s.code[k].op = .SinFract
+                }
+            }
+            k += 1
+        }
     }
 }
 

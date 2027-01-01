@@ -12,7 +12,7 @@ priv enum Op {
     ILt, ILe, ULt, ULe, IEq, INe, And, Or, Xor, Shl, Shr, UShr,
     FtoI, FtoU, ItoF, UtoF, Half, Unhalf,
     // Below: what isn't a function of two registers.
-    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size
+    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract
 }
 @derive(Copy)
 priv struct Ins { op: Op, dst: u32, a: u32, b: u32 = 0, c: u32 = 0 }
@@ -132,6 +132,17 @@ priv fn scalar(op: Op, x: f32, y: f32) -> f32 {
         _ => 0.0
     }
 }
+// Neighboring pixels often use the same quantized shader input.
+// Only reuse a result for bit-identical inputs, preserving signed zero.
+priv fn sin_quad(x: simd<f32,4>) -> simd<f32,4> {
+    let a = x.to_array()
+    let bits = a[0].to_bits()
+    if bits == a[1].to_bits() && bits == a[2].to_bits() && bits == a[3].to_bits() {
+        return std.simd.f32x4.splat(a[0].sin())
+    }
+    for i in 0..4 { a[i] = a[i].sin() }
+    std.simd.f32x4.from_array(a)
+}
 priv fn slow(op: Op, x: simd<f32,4>, y: simd<f32,4>) -> simd<f32,4> {
     let a = x.to_array()
     let b = y.to_array()
@@ -169,6 +180,39 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
             .Max => std.simd.f32x4.select(a < b,b,a)
             .Abs => std.simd.f32x4.abs(a)
             .Sqrt => std.simd.f32x4.sqrt(a)
+            .Dot3 => {
+                let second = s.code[pc]
+                let third = s.code[pc+1]
+                let first = a * b
+                m.r[ins.dst] = first
+                let subtotal = m.r[second.a] * m.r[second.b] + first
+                m.r[second.dst] = subtotal
+                m.r[third.dst] = m.r[third.a] * m.r[third.b] + subtotal
+                pc += 2
+                continue
+            }
+            .SinFract => {
+                // Four adjacent, pure instructions. Keep all destinations,
+                // branch offsets and the full fuel debit of the original VM.
+                let product = s.code[pc]
+                let integral = s.code[pc+1]
+                let difference = s.code[pc+2]
+                let sine = sin_quad(a)
+                let value = sine * m.r[product.b]
+                let t = value.to_array()
+                let whole = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+                m.r[ins.dst] = sine
+                m.r[product.dst] = value
+                m.r[integral.dst] = whole
+                m.r[difference.dst] = value - whole
+                pc += 3
+                continue
+            }
+            .Sin => sin_quad(a)
+            .Floor => {
+                let t = a.to_array()
+                std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+            }
             .Sel => std.simd.f32x4.select(a != splat(0.0),b,m.r[ins.c])
             .Lt => std.simd.f32x4.select(a < b,splat(1.0),splat(0.0))
             .Le => std.simd.f32x4.select(a <= b,splat(1.0),splat(0.0))

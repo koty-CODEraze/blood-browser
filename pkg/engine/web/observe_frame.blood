@@ -35,7 +35,10 @@ pub fn Host.request_frame(mut h: Host, ms: f64) {
     // a frame that only checks styles and observers could take longer than the
     // scripts between two of them, so a costly one is followed by a pause of
     // four times its length. Callbacks the page asked for have their own alarm.
-    if h.scheduler.virtual_ns == 0 && ms <= 0.0 && h.scheduler.frames.lookup(doc) is .Some(last) && last.1 > FRAME_NS / 2 {
+    // A pending scroll is observable input. Keep its next refresh slot
+    // even when a previous observer-only frame was expensive.
+    let scrolling = h.cssom.scrolled.any({ row => row.0 == doc })
+    if !scrolling && h.scheduler.virtual_ns == 0 && ms <= 0.0 && h.scheduler.frames.lookup(doc) is .Some(last) && last.1 > FRAME_NS / 2 {
         at = std.num.max(at,last.0 + std.num.min(last.1 * 4,250_000_000))
     }
     for a in h.scheduler.alarms { if a.doc == doc && a.kind is .Animation && a.at <= at { return } }
@@ -205,6 +208,7 @@ priv fn scroll_events(mut rt: js.Runtime) {
     let mine: Vec<base.NodeId> = []
     for s in rt.host.cssom.scrolled { if s.0 == doc { mine.push(s.1) } }
     if mine.is_empty() { return }
+    if !mine.is_empty() { input_note(mut rt.host, 5, doc) }
     rt.host.cssom.scrolled.retain { s => s.0 != doc }
     for name in ["scroll", "scrollend"] {
         for n in mine {

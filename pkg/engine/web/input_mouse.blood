@@ -31,6 +31,9 @@ priv fn mouse_init(rt: js.Runtime, name: str, detail: i32, other: base.NodeId) -
 }
 
 priv fn mouse_notify(mut rt: js.Runtime, node: base.NodeId, name: str, detail: i32, other: base.NodeId) -> bool {
+    if name is "mousedown" | "mouseup" | "click" {
+        input_note(mut rt.host, if name == "mousedown" { 1 } else if name == "mouseup" { 2 } else { 3 }, node.ix)
+    }
     if node.is_none() { return true }
     let finger = rt.host.events.input.finger
     if finger != 0 {

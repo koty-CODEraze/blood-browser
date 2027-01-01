@@ -1,0 +1,12 @@
+namespace webgl
+
+test "uniform shader sin lanes preserve scalar results and the sign of zero" {
+    for bits in [0u32,2147483648u32,1065353216u32,3312525312u32] {
+        let x = std.f32.from_bits(bits)
+        let v = sin_quad(splat(x)).to_array()
+        for i in 0..4 { assert v[i].to_bits() == x.sin().to_bits() }
+    }
+    let a = [0.0f32,std.f32.from_bits(2147483648),2.0f32,4.0f32]
+    let v = sin_quad(std.simd.f32x4.from_array(a)).to_array()
+    for i in 0..4 { assert v[i].to_bits() == a[i].sin().to_bits() }
+}
