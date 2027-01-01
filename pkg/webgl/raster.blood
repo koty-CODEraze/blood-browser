@@ -338,13 +338,28 @@ priv fn lerp(a: Vertex, b: Vertex, t: f32, n: u32) -> Vertex {
 priv fn clipped(mut t: Target, s: State, p: Program, mut m: Machine, a: Vertex, b: Vertex, c: Vertex, tex: Textures, mut fuel: i64,
     shade: (mut Target,State,Program,mut Machine,Triangle,Textures,mut i64) -> DrawStop) -> DrawStop {
     flatten(mut m,p,c)
+    // Planes already containing the whole triangle leave its order
+    // and all attributes untouched. Stop at the first mixed plane:
+    // subsequent intersections may round even at an apparent boundary.
+    let first_plane = 0u32
+    while first_plane < 6 {
+        let ia = distance(a,first_plane) >= 0.0
+        let ib = distance(b,first_plane) >= 0.0
+        let ic = distance(c,first_plane) >= 0.0
+        if ia != ib || ia != ic { break }
+        if !ia { return .Done }
+        first_plane += 1
+    }
+    if first_plane == 6 {
+        return triangle(mut t,s,p,mut m,screen(a,s),screen(b,s),screen(c,s),tex,mut fuel,shade)
+    }
     let input = [Vertex {};12]
     let output = [Vertex {};12]
     input[0] = a
     input[1] = b
     input[2] = c
     let n: u32 = 3
-    for plane in 0u32..6 {
+    for plane in first_plane..6 {
         let k: u32 = 0
         let last = input[n-1]
         let d = distance(last,plane)

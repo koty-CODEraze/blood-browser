@@ -1,0 +1,14 @@
+namespace webgl
+
+test "sine table compares full keys on collisions and preserves signed zero" {
+    let m = Machine { r:[],sine:Vec.filled(1024,SineRecord { bits:0,y:0.0 }) }
+    for k in 0u32..8192 {
+        let x = (k.to_f32()-4100.0)*17.7
+        let a = [x,as_bits(2147483648),0.0,-x]
+        let b = std.simd.f32x4.from_array(a)
+        for _ in 0..2 {
+            let actual = cached_sine(mut m,b).to_array()
+            for d in 0..4 { assert actual[d].to_bits()==a[d].sin().to_bits() }
+        }
+    }
+}

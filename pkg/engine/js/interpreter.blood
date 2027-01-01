@@ -629,6 +629,33 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     }
                     continue
                 }
+                // A native plan takes precedence. This guard handles only the
+                // interpreter's integer backedge and genuine array length.
+                // Never hoist the object or length across body executions.
+                if (ins >> 8) & 255 == LOOP_ARRAY {
+                    let x = rt.stack[dst]
+                    if rt.fuel <= 1 || !x.is_int() || x.as_int() == 2147483647 { continue }
+                    let exit = b + c
+                    let get = rt.code[exit - 3]
+                    if rt.sites[frame.first_site + (get >> 24)].key != js.sym.LENGTH { continue }
+                    let obj = base + ((get >> 16) & 255)
+                    let array = if c == 5 {
+                        let read = rt.code[b + 1]
+                        let env = scope_out(rt, rt.stack[base + 1], (read >> 16) & 255)
+                        rt.val(env_slot(rt, env, read >> 24))
+                    } else { rt.stack[obj] }
+                    if rt.class_of(array) != CLASS_ARRAY { continue }
+                    let bound = rt.val(array.ix() + 2)
+                    if !bound.is_int() { continue }
+                    let next = x.as_int() + 1
+                    rt.stack[dst] = Value.int(next)
+                    rt.stack[base + rt.code[exit - 1]] = Value.int(next)
+                    if c == 5 { rt.stack[obj] = array }
+                    rt.stack[base + ((get >> 8) & 255)] = bound
+                    rt.fuel -= 1
+                    pc = if next < bound.as_int() { exit + 2 } else { rt.code[exit] }
+                    continue
+                }
                 // Mirror LOOP_LT without adding a direction check to every ascending step.
                 if (ins >> 8) & 255 == LOOP_GT {
                     let x = rt.stack[dst]
@@ -967,20 +994,27 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     } else {
                         let top = rt.top
                         let args = base + b
-                        // A hot method call with an object receiver needs no
-                        // boxing, constructor, activation or stack growth.
+                        // Arrow register fallback and a sloppy nullish receiver
+                        // need no boxing. Match push_frame in the active realm.
                         // Publish the full frame before running any bytecode.
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
                         if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
                             end <= rt.max_stack && end <= rt.stack.len() &&
                             rt.units[rt.funcs[n].unit].realm == rt.realm &&
                             !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
-                            (rt.funcs[n].kind is .Normal | .Method) &&
-                            (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
+                            (rt.funcs[n].kind is .Normal | .Method | .Arrow) &&
+                            (rt.funcs[n].strict || rt.stack[args+1].is_object() ||
+                             rt.stack[args+1].is_nullish() || rt.funcs[n].kind is .Arrow) {
+                            let this = rt.stack[args+1]
+                            if rt.funcs[n].kind is .Arrow {
+                                this = if rt.units[rt.funcs[n].unit].tree.is_module { UNDEFINED } else { rt.global() }
+                            } else if !rt.funcs[n].strict && rt.funcs[n].index != 0 && this.is_nullish() {
+                                this = rt.global()
+                            }
                             let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
                             rt.stack[top] = UNDEFINED
                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
-                            rt.stack[top+2] = rt.stack[args+1]
+                            rt.stack[top+2] = this
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
                             for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }

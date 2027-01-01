@@ -404,6 +404,7 @@ priv const SWITCH: u32 = 133
 /// Use the extended opcode space to keep the ascending loop's fast path unchanged.
 priv const LOOP_GT: u32 = 134
 priv const LOOP_ENV: u32 = 135
+priv const LOOP_ARRAY: u32 = 140
 priv const NATIVE_LOOP: u32 = 136
 priv const NATIVE_MASK: u32 = 139
 priv const NATIVE_ITER: u32 = 137
@@ -487,6 +488,9 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
                 rt.funcs[number].batch = plan_update(mut b)
             }
             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
+            if prefix != 0 && rt.funcs[number].expression.op == 0 {
+                rt.funcs[number].expression = argument_choice(b.code, prefix, b.origin)
+            }
             if prefix == ast.arity && rt.funcs[number].expression.op == 0 {
                 let start = b.here()
                 let name = scalar_copy(mut b, prefix)
@@ -1792,11 +1796,15 @@ priv fn loop_stmt(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
     patch_jumps(mut b, true)
     if close != NIL { b.emit(END_TRY, 0, 0, 0) }
     if !iter && scope != NIL && u.tree.scopes[scope].heap { b.emit(REENV, 1, 0, 0) }
+    let before_plan = b.code.len()
     if b.kernel_base != 0 && step != NIL && !b.resumable && !b.script && b.error.is_empty() {
         plan_loop(mut b, u, step, start, end, cond_reg)
     }
     if b.kernel_base != 0 && n.op is .ForOf && !b.resumable && !b.script && b.error.is_empty() {
         plan_iteration(mut b,start,end,close,it,cond_reg)
+    }
+    if step != NIL && b.code.len() == before_plan && !b.resumable && !b.script && b.error.is_empty() {
+        array_backedge(mut b, u, step, start, end, cond_reg)
     }
     let latch = step != NIL && counted_loop(mut b, u, step, start, end)
     if !latch && step != NIL { loop_step(mut b, u, step, cond_reg) }
@@ -2211,6 +2219,30 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
         return true
     }
     false
+}
+
+/// Match MOV left, i; [SCOPED obj, levels, slot]; GET right, obj, length;
+/// JFCMP i<length, exit. Keep the complete ordinary path on either side.
+priv fn array_backedge(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scratch: u32) {
+    let at = start - b.origin
+    if end == NIL || (end != at + 4 && end != at + 5) { return }
+    if b.code[end - 2] != (JFCMP | (16 << 24) | 128) { return }
+    let n = u.tree.nodes[step]
+    if !(n.op is .Update) || n.flags & js.ast.F_DEC != 0 { return }
+    let r = mutable_local(b, u, u.tree.nodes[n.a])
+    if r < 5 || r >= scratch { return }
+    let left = b.code[end - 1]
+    let right = b.code[end + 1]
+    let get = b.code[end - 3]
+    if left < scratch || left >= 128 || right < scratch || right >= 128 || left == right ||
+       b.code[at] != (MOV | (left << 8) | (r << 16)) || get & 65535 != (GET | (right << 8)) { return }
+    let obj = (get >> 16) & 255
+    if end == at + 5 {
+        if obj < scratch || obj == left || obj == right || b.code[at + 1] & 65535 != (SCOPED | (obj << 8)) { return }
+    } else if obj < 5 || obj >= scratch { return }
+    let key = b.sites[get >> 24].key.bits
+    if !is_unmade(key) || !u.tree.str(key.to_u32()).eq("length") { return }
+    b.emit(LOOP_ARRAY, r, start, end - at)
 }
 
 priv const LOOP_LT: u32 = 117

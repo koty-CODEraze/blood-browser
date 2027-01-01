@@ -1,0 +1,63 @@
+namespace webgl
+
+test "componentwise cubic over fractional coordinates keeps integral and polynomial results" {
+    let source = """
+precision highp float;
+varying vec3 p;
+void main(){
+    vec3 i=floor(p);
+    vec3 f=fract(p);
+    vec3 q=f*f*(4.31-2.37*f);
+    gl_FragColor=vec4(i+q,dot(q,vec3(0.17,0.92,1.3)));
+}
+"""
+    let s = compile(source,false)?
+    let original = compile(source,false)?
+    assert s.code.any({ op=> op.op is .Smooth3 })
+    let at = 0u64
+    for k in 0..original.code.len() {
+        if original.code[k].op is .Smooth3 {
+            at=k
+            original.code[k].op = .Floor
+        }
+    }
+    let a = machine(s)
+    let b = machine(original)
+    for k in 0..256 {
+        let x = (k.to_f32()-128.0)*0.107
+        for v in s.vars { if v.name=="p" {
+            for j in 0u32..3 {
+                let t=std.simd.f32x4.from_array([x+j.to_f32(),0.0,as_bits(2147483648),-x])
+                a.r[v.v.at+j]=t
+                b.r[v.v.at+j]=t
+            }
+        } }
+        let fa:i64=99999
+        let fb=fa
+        assert run(mut a,s,Textures {},mut fa)
+        assert run(mut b,original,Textures {},mut fb)
+        assert fa==fb
+        for c in 0u32..4 {
+            for lane in 0..4 {
+                assert a.r[s.output+c].to_array()[lane].to_bits() == b.r[s.output+c].to_array()[lane].to_bits()
+            }
+        }
+    }
+    let landing:Vec<bool> = Vec.filled(original.code.len()+1,false)
+    assert smooth_shape(original,uses_of(original),at,landing)
+    landing[at+13]=true
+    assert !smooth_shape(original,uses_of(original),at,landing)
+    landing[at+13]=false
+    original.code.push(Ins { op:.Mov,dst:2,a:original.code[at+3].dst })
+    assert !smooth_shape(original,uses_of(original),at,landing)
+}
+
+test "partially equal sine lanes including signed zero" {
+    let values=[0.0f32,as_bits(2147483648),-7.324,9000.1]
+    for k in 0u32..256 {
+        let a = [0.0f32;4]
+        for d in 0u32..4 { a[d]=values[(k>>(2*d)) & 3] }
+        let actual=grid_sin(std.simd.f32x4.from_array(a)).to_array()
+        for j in 0..4 { assert a[j].sin().to_bits()==actual[j].to_bits() }
+    }
+}

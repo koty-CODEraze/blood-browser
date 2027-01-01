@@ -134,7 +134,7 @@ priv fn page_metrics(p: web.Page) -> str {
     let out: Vec<str> = []
     for m in all { out.push("{\"name\":\"${m.0}\",\"value\":${num(m.1)}}") }
     for i in 0..p.host.clock.names.len() {
-        if p.host.clock.names[i].starts_with("Syntax") {
+        if p.host.clock.names[i].starts_with("Syntax") || p.host.clock.names[i].starts_with("Work-") || p.host.clock.names[i].starts_with("Slow-") {
             out.push("{\"name\":\"${p.host.clock.names[i]}\",\"value\":${p.host.clock.us[i]}}")
         }
     }

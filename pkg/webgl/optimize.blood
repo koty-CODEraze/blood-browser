@@ -209,6 +209,12 @@ priv fn optimize(mut s: Stage) {
             let x = s.code[i]
             let y = s.code[i+1]
             let z = s.code[i+2]
+            if x.op is .Floor && y.op is .Floor && z.op is .Floor &&
+                smooth_shape(s,u,i,landing) {
+                s.code[i].op = .Smooth3
+                i += 21
+                continue
+            }
             if x.op is .Sub && y.op is .Mul && z.op is .Mad &&
                 z.b == x.dst && z.c == y.dst && y.dst != x.dst && private_chain(s,u,i,2,99) &&
                 !landing[i+1] && !landing[i+2] {
@@ -342,4 +348,40 @@ priv fn grid_shape(s: Stage, u: Uses, i: u64) -> bool {
     }
     let out = s.code[i+106]
     out.op is .Sel && out.a == mask && out.b == s.code[i+105].dst
+}
+
+/// Recognize a cubic polynomial applied componentwise to the fractional
+/// part of a vector. The original flooring results may remain live. Require
+/// all source registers to predate the block, and all results be distinct.
+priv fn smooth_shape(s: Stage, u: Uses, i: u64, landing: [bool]) -> bool {
+    if i + 20 >= s.code.len() { return false }
+    for k in 0..21 {
+        if k != 0 && landing[i+k] { return false }
+        if !is_plain(s.code[i+k].op) { return false }
+        let r = s.code[i+k].dst
+        if u.writes[r]!=1 || u.kept[r] || u.ranged[r] { return false }
+        if k>=3 && k<18 {
+            let reads:u32 = if k>=6 && k<9 { 3 } else { 1 }
+            if u.reads[r]!=reads { return false }
+        }
+    }
+    for d in 0..3 {
+        let x = s.code[i+d]
+        let dup = s.code[i+d+3]
+        let f = s.code[i+d+6]
+        let square = s.code[i+d+9]
+        let scale = s.code[i+d+12]
+        let sub = s.code[i+d+15]
+        let last = s.code[i+d+18]
+        if !(dup.op is .Floor) || dup.a != x.a ||
+            !(f.op is .Sub) || f.a != x.a || f.b != dup.dst ||
+            !(square.op is .Mul) || square.a != f.dst || square.b != f.dst ||
+            !(scale.op is .Mul) || scale.b != f.dst || scale.a != s.code[i+12].a ||
+            !(sub.op is .Sub) || sub.b != scale.dst || sub.a != s.code[i+15].a ||
+            !(last.op is .Mul) || last.a != square.dst || last.b != sub.dst { return false }
+        for r in [x.a,scale.a,sub.a] {
+            if u.writes[r]!=0 && u.at[r].to_u64()>=i && u.at[r].to_u64()<i+21 { return false }
+        }
+    }
+    true
 }

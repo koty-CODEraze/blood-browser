@@ -1,0 +1,20 @@
+namespace webgl
+
+test "direct signed integer less-than keeps the original operand bits" {
+    let stage = Stage { vertex:false,code:[Ins { op:.ILt,dst:2,a:2,b:3 }],seed:[0.0,1.0,0.0,0.0] }
+    let m = machine(stage)
+    let fuel:i64 = 100000
+    let values=[0u32,1,0x7fffffff,0x80000000,0xffffffff,0xfffffffe,0x7fa12345,0x80000001]
+    for a in values {
+        for b in values {
+            let x=[as_bits(a),as_bits(b),as_bits(a),as_bits(b)]
+            let y=[as_bits(b),as_bits(a),as_bits(a),as_bits(b)]
+            m.r[2]=std.simd.f32x4.from_array(x)
+            m.r[3]=std.simd.f32x4.from_array(y)
+            assert run(mut m,stage,Textures {},mut fuel)
+            for k in 0..4 {
+                assert m.r[2].to_array()[k].to_bits()==scalar(.ILt,x[k],y[k]).to_bits()
+            }
+        }
+    }
+}

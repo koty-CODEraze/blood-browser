@@ -127,12 +127,16 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
     publish_parser_edits(mut rt)
     custom_parsed(mut rt)
     rt.no_gc -= 1
-    let activity = if rt.host.o.timings { task_source(rt.host.task) } else { "" }
+    let activity = if rt.host.o.timings || rt.host.tools.on { task_source(rt.host.task) } else { "" }
     let script = rt.host.task is .Script(_) | .ScriptUrl(_) | .Callback { .. }
     let began = now()
     defer {
         let spent = now().saturating_sub(began)
         rt.host.work.task_ns += spent
+        if rt.host.tools.on && spent >= 100_000 {
+            rt.host.clock.add("Work-$activity",spent / 1000)
+            if spent >= 100_000_000 { rt.host.clock.add("Slow-$activity",1) }
+        }
         if script { rt.host.work.script_ns += spent }
     }
     // What a script that took too long failed with.

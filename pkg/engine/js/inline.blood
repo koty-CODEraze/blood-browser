@@ -131,8 +131,64 @@ priv fn field_slot(rt: Runtime, receiver: Value, site: u32) -> u32 {
     receiver.ix() + off
 }
 
+/// A short sequence of argument comparisons and immediate returns.
+/// Validate every reachable instruction, including each false-branch target.
+priv const ARG_CHOICE: u32 = 512
+
+priv fn argument_choice(code: [u32], prefix: u32, origin: u32) -> InlineExpr {
+    let i = prefix
+    let count: u32 = 0
+    while i < code.len() && code[i] & 255 == (JFCMP | 128) {
+        if count >= 8 || i + 5 >= code.len() { return InlineExpr {} }
+        let op = code[i] >> 24
+        if op < 12 || op > 19 || code[i + 2] != origin + i + 5 { return InlineExpr {} }
+        if code[i + 1] < 5 || code[i + 1] >= 5 + prefix || code[i + 3] < 5 || code[i + 3] >= 5 + prefix {
+            return InlineExpr {}
+        }
+        let ret = code[i + 4]
+        if ret & 255 != RET || ret >> 8 < 5 || ret >> 8 >= 5 + prefix { return InlineExpr {} }
+        i += 5
+        count += 1
+    }
+    if i >= code.len() { return InlineExpr {} }
+    let word = code[i]
+    let value = if word & 255 == RET { word >> 8 }
+        else if word & 65535 == MOV && i + 1 < code.len() && code[i+1] == RET { word >> 16 }
+        else { NIL }
+    if value < 5 || value >= 5 + prefix { return InlineExpr {} }
+    InlineExpr { op: ARG_CHOICE, left: count, right: value - 5 }
+}
+
+priv fn select_argument(rt: Runtime, n: u32, base: u32, argc: u32, e: InlineExpr) -> Value {
+    let prefix = rt.funcs[n].prefix.to_u32()
+    if argc < prefix || rt.host.view.debug_evals || rt.host.tools.recording_coverage ||
+        (rt.recursion_guard && rt.frames.len() >= 16000) { return EMPTY }
+    let p = rt.funcs[n].start + prefix
+    for _ in 0u32..e.left {
+        let x = rt.stack[base + 2 + (rt.code[p+1] - 5)]
+        let y = rt.stack[base + 2 + (rt.code[p+3] - 5)]
+        // No speculative conversion, property lookup or call. A miss
+        // restarts at ordinary entry with all arguments unchanged.
+        if !x.is_number() || !y.is_number() { return EMPTY }
+        let a = x.as_num()
+        let b = y.as_num()
+        let take = match rt.code[p] >> 24 {
+            12 | 14 => a == b
+            13 | 15 => a != b
+            16 => a < b
+            17 => a <= b
+            18 => a > b
+            _ => a >= b
+        }
+        if take { return rt.stack[base + 2 + ((rt.code[p+4] >> 8) - 5)] }
+        p += 5
+    }
+    rt.stack[base + 2 + e.right]
+}
+
 priv fn inline_expr(mut rt: Runtime, n: u32, f: Value, base: u32, argc: u32) -> Value {
     let e = rt.funcs[n].expression
+    if e.op == ARG_CHOICE { return select_argument(rt, n, base, argc, e) }
     // A left operand without FROM_FIELD or FROM_NAME is an argument.
     if e.left < FROM_FIELD {
         if e.left >= argc { return EMPTY }

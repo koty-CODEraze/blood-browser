@@ -41,3 +41,15 @@ The test exercises isolated worlds, garbage collection, direct and indirect
 evaluation, tagged templates, and repeated function creation. Reuse applies
 to compiled code in the same realm, never the returned function or its value.
 Syntax counters are diagnostic aggregates available via Performance.getMetrics.
+
+The current profile drops cross-navigation syntax retention. Fresh requests
+and isolated realms remain the default. Only the function-declaration and
+indirect evaluation paths above reuse code within a realm. For interpreter
+guards, run `node tests/cdp/tier-guards.mjs /absolute/path/to/blood-e2e`.
+
+The shader interpreter also uses a per-draw 1,024-entry table keyed by
+the full input bits of the sine operation. Triangles skip only clipping
+planes containing all three vertices, and mixed planes use normal clipping.
+Performance.getMetrics returns aggregate Work-* microseconds for tasks
+lasting at least 100 microseconds and Slow-* counts for tasks at least
+100 milliseconds long. These nested measurements are not additive.

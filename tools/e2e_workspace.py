@@ -46,7 +46,7 @@ expected={
  'cdp_capture.blood': 'd43f16d61050fcab9b95d04043a39bf7478b5302223954141a2ef4c38fb4014d',
  'cdp_checkpoint.blood': 'bd83ccbce673835d8c90ed321bb4b01fab3db9567f5baa8b18410bb89c8d16f2',
  'cdp_cli.blood': 'daa09dbe84393460bec01c6c6a98376ccf178e334c02123bdc790bb23b239f9f',
- 'cdp_commands.blood': 'e7aedbbf66e84dbb927cc9b44b8f77cd0f29acfdf17ea12e2c6522801a4f72eb',
+ 'cdp_commands.blood': '6d341cff1464b74517400ca510f8474781a29c65372e3faf9f240e424e260517',
  'cdp_console.blood': '14652757885f1a3a460a4e5c55af7721fe5740c6d08aca9d83369eb96850e01b',
  'cdp_cookies.blood': '1c6d00b6ee2a38b4aa8a53e1d40638a4e45266960a14abcc07ddcc429e0b8721',
  'cdp_coverage.blood': '89f36665874867424f41ce183a51af4e7fa4d0db996e59afa8da04d4e1b16b0d',

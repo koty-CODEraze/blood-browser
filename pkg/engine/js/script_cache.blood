@@ -73,7 +73,6 @@ pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
 
 priv fn eligible(h: web.Host, size: u64) -> bool {
     h.script_cache.enabled && h.o.scripts && size >= 4096 && size <= 2 * 1024 * 1024
-        && (!h.tools.on || (h.at == 0 && h.documents() == 1 && !h.view.opaque_origin))
 }
 
 /// The module loader needs the tree before a realm exists. Always resolve

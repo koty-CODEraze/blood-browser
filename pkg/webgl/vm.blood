@@ -12,7 +12,7 @@ priv enum Op {
     ILt, ILe, ULt, ULe, IEq, INe, And, Or, Xor, Shl, Shr, UShr,
     FtoI, FtoU, ItoF, UtoF, Half, Unhalf,
     // Below: what isn't a function of two registers.
-    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract, OffsetHash, Lerp, Grid
+    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract, OffsetHash, Lerp, Grid, Smooth3
 }
 @derive(Copy)
 priv struct Ins { op: Op, dst: u32, a: u32, b: u32 = 0, c: u32 = 0 }
@@ -149,7 +149,7 @@ priv fn slow(op: Op, x: simd<f32,4>, y: simd<f32,4>) -> simd<f32,4> {
     for i in 0..4 { a[i] = scalar(op,a[i],b[i]) }
     std.simd.f32x4.from_array(a)
 }
-priv struct Machine { r: Vec<simd<f32,4>>, start: u64 = 0, grid: Vec<GridCell> = [] }
+priv struct Machine { r: Vec<simd<f32,4>>, start: u64 = 0, grid: Vec<GridCell> = [], sine: Vec<SineRecord> = [] }
 priv fn machine(s: Stage) -> Machine {
     let m = Machine { r:[] }
     for v in s.seed { m.r.push(splat(v)) }
@@ -180,6 +180,21 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
             .Max => std.simd.f32x4.select(a < b,b,a)
             .Abs => std.simd.f32x4.abs(a)
             .Sqrt => std.simd.f32x4.sqrt(a)
+            .Smooth3 => {
+                let i = pc-1
+                let top = m.r[s.code[i+15].a]
+                let scale = m.r[s.code[i+12].a]
+                for j in 0..3 {
+                    let x = m.r[s.code[i+j].a]
+                    let t = x.to_array()
+                    let integral = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+                    let f = x - integral
+                    m.r[s.code[i+j].dst] = integral
+                    m.r[s.code[i+18+j].dst] = (f*f)*(top-scale*f)
+                }
+                pc += 20
+                continue
+            }
             .Grid => {
                 grid_eval(mut m,s,pc-1,loops)
                 pc += 106
@@ -199,7 +214,7 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
                 let first = yval * m.r[one.b]
                 let subtotal = xval * m.r[two.b] + first
                 let dot = zval * m.r[three.b] + subtotal
-                let sine = sin_quad(dot)
+                let sine = grid_sin(dot)
                 let value = sine * m.r[product.b]
                 let t = value.to_array()
                 let whole = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
@@ -265,6 +280,12 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
                 let left = x[2]-x[0]
                 let right = x[3]-x[1]
                 std.simd.f32x4.from_array([left,right,left,right])
+            }
+            .ILt => {
+                let x = a.to_array()
+                let y = b.to_array()
+                for i in 0..4 { x[i] = truth(x[i].to_bits().to_i32() < y[i].to_bits().to_i32()) }
+                std.simd.f32x4.from_array(x)
             }
             .IAdd => {
                 let x = a.to_array()
@@ -342,11 +363,11 @@ priv fn equal_bits(x: simd<f32,4>, y: simd<f32,4>) -> bool {
     a[0].to_bits()==b[0].to_bits() && a[1].to_bits()==b[1].to_bits() &&
         a[2].to_bits()==b[2].to_bits() && a[3].to_bits()==b[3].to_bits()
 }
-priv fn corner(m: Machine, s: Stage, i: u64, x: simd<f32,4>, y: simd<f32,4>, z: simd<f32,4>) -> simd<f32,4> {
+priv fn corner(mut m: Machine, s: Stage, i: u64, x: simd<f32,4>, y: simd<f32,4>, z: simd<f32,4>) -> simd<f32,4> {
     let first = y * m.r[s.code[i].b]
     let second = x * m.r[s.code[i+1].b] + first
     let dot = z * m.r[s.code[i+2].b] + second
-    let value = sin_quad(dot) * m.r[s.code[i+4].b]
+    let value = cached_sine(mut m,dot) * m.r[s.code[i+4].b]
     let t = value.to_array()
     value - std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
 }
@@ -356,6 +377,7 @@ priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
     let z = m.r[s.code[i+2].a]
     let slot = loops % 32
     if m.grid.len()==0 {
+        m.sine = Vec.filled(1024,SineRecord {bits:0,y:0.0})
         m.grid = Vec.filled(32,GridCell {tag:0,x:x,y:y,z:z,corners:[x,x,x,x,x,x,x,x]})
     }
     if m.grid[slot].tag != i+1 || !equal_bits(x,m.grid[slot].x) ||
@@ -364,14 +386,16 @@ priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
         m.grid[slot].y = y
         m.grid[slot].z = z
         m.grid[slot].tag = i+1
-        m.grid[slot].corners[0] = corner(m,s,i,x,y,z)
+        let first = corner(mut m,s,i,x,y,z)
+        m.grid[slot].corners[0] = first
         let offset: [u64;7] = [8,22,33,50,61,75,86]
         for k in 0..7 {
             let at = i + offset[k]
             let xx = x + m.r[s.code[at].b]
             let yy = y + m.r[s.code[at+1].b]
             let zz = z + m.r[s.code[at+2].b]
-            m.grid[slot].corners[k+1] = corner(m,s,at+3,xx,yy,zz)
+            let value = corner(mut m,s,at+3,xx,yy,zz)
+            m.grid[slot].corners[k+1] = value
         }
     }
     let c = m.grid[slot].corners
@@ -383,4 +407,35 @@ priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
     let high = (c[4]*(unit-u)+c[5]*u)*(unit-v) + (c[6]*(unit-u)+c[7]*u)*v
     let last = s.code[i+106]
     m.r[last.dst] = std.simd.f32x4.select(m.r[last.a] != splat(0.0),low*(unit-w)+high*w,m.r[last.c])
+}
+
+/// Across a cell boundary, two rows or columns often share input bits.
+/// Compare representations including the sign bit before sharing a sine.
+priv fn grid_sin(x: simd<f32,4>) -> simd<f32,4> {
+    let a = x.to_array()
+    let p = a[0].sin()
+    let q = if a[1].to_bits()==a[0].to_bits() { p } else { a[1].sin() }
+    let r = if a[2].to_bits()==a[0].to_bits() { p } else if a[2].to_bits()==a[1].to_bits() { q } else { a[2].sin() }
+    let s = if a[3].to_bits()==a[2].to_bits() { r } else if a[3].to_bits()==a[1].to_bits() { q } else if a[3].to_bits()==a[0].to_bits() { p } else { a[3].sin() }
+    std.simd.f32x4.from_array([p,q,r,s])
+}
+
+@derive(Copy)
+priv struct SineRecord { bits: u32, y: f32 }
+/// Draw-local direct-mapped table of 1024 exact f32 pairs. Multiplication
+/// only picks the slot. The full key is checked on every hit. Positive
+/// zero is the empty sentinel and always evaluates normally.
+@overflow(wrap)
+priv fn memo_sin(mut m: Machine, x:f32) -> f32 {
+    let bits = x.to_bits()
+    let slot = (bits*2654435761u32)>>22
+    if bits != 0 && m.sine[slot].bits == bits { return m.sine[slot].y }
+    let y = x.sin()
+    m.sine[slot] = SineRecord {bits,y}
+    y
+}
+priv fn cached_sine(mut m: Machine, x:simd<f32,4>) -> simd<f32,4> {
+    let a = x.to_array()
+    for k in 0..4 { a[k] = memo_sin(mut m,a[k]) }
+    std.simd.f32x4.from_array(a)
 }
