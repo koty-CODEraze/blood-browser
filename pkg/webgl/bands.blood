@@ -1,0 +1,152 @@
+namespace webgl
+
+/// A whole draw may be split only when every quad has the same exact
+/// fuel cost and no mutable scratch survives between quad invocations.
+/// Unknown shapes fall back to normal execution before any speculative draw.
+priv fn band_cost(s: Stage) -> i64 {
+    if s.sets_depth || !s.code.any({ ins => ins.op is .GridLoop }) { return 0 }
+    let u = uses_of(s)
+    if u.writes[0]!=0 || u.writes[1]!=0 { return 0 }
+    let known:Vec<bool> = Vec.filled(s.seed.len(),false)
+    for j in 0..s.seed.len() { known[j]=u.writes[j]==0 }
+    let loops=0u64
+    let end=0u64
+    let live=0u32
+    let gate=0u32
+    for i in 0..s.code.len() {
+        let c=s.code[i]
+        if c.op is .GridLoop {
+            if i<2 || i<end || i+147>=s.code.len() { return 0 }
+            let init=s.code[i-2]
+            let enable=s.code[i-1]
+            let mul=s.code[i+1]
+            let skip=s.code[i+2]
+            let mask=s.code[i+3]
+            let add=s.code[i+145]
+            let save=s.code[i+146]
+            let repeat=s.code[i+147]
+            if !(init.op is .Mov) || init.a!=0 || init.dst!=c.a ||
+                !(enable.op is .Mov) || enable.a!=1 ||
+                u.writes[c.b]!=0 || u.kept[c.b] ||
+                mul.a!=enable.dst || mul.dst!=enable.dst || mul.b!=c.dst ||
+                skip.a!=enable.dst || skip.dst.to_u64()!=i+148 ||
+                mask.a!=enable.dst || add.a!=c.a || u.writes[add.b]!=0 ||
+                u.kept[add.b] || s.seed[add.b].to_bits()!=1 ||
+                save.dst!=c.a || save.b!=add.dst || save.a!=enable.dst ||
+                repeat.a!=enable.dst || repeat.dst.to_u64()!=i ||
+                u.writes[c.a]!=2 || u.writes[enable.dst]!=2 ||
+                u.writes[mask.dst]!=1 { return 0 }
+            let trips=s.seed[c.b].to_bits().to_u64()
+            if trips==0 || trips>65536 || loops+trips>65536 { return 0 }
+            loops+=trips
+            end=i+148
+            gate=enable.dst
+            live=mask.dst
+        }
+        if i<end && (i+146==end || i+1==end) { continue }
+        if !is_plain(c.op) || !known[c.a] || !known[c.b] { return 0 }
+        if c.op is .Mad && !known[c.c] {return 0}
+        if c.op is .Sel && !known[c.c] &&
+            !(i<end && (c.a==gate || c.a==live)) {return 0}
+        known[c.dst]=true
+    }
+    s.code.len().to_i64()+8+148*loops.to_i64()
+}
+
+/// One serial vertex/coverage pass with no pixel writes. Each candidate
+/// triangle is recorded in original order and each 2x2 quad belongs to
+/// exactly one band. Only read-only depth is accepted.
+priv fn plan_bands(mut g: Context,args:DrawArgs,price:i64) -> Reply {
+    draw_render(mut g,args,{mut t,s,p,src,buffers,tex,mut output,mut fuel =>
+        t.band_price=price
+        t.band_low=0; t.band_high=0
+        let left=fuel
+        let status=draw(mut t,s,p,src,buffers,tex,mut output,mut left,
+            {mut t,s,p,mut m,tri,tex,mut fuel =>
+                if t.pending.len()>=4096*STRIDE_WORDS { return .Fuel }
+                store_triangle(mut t.pending,tri)
+                rows(mut t,s,p,mut m,tri,tex,mut fuel,0)
+            })
+        t.band_price=0
+        if status==0 && !t.pending.is_empty() {
+            t.handed=true
+            fuel=left
+            return 0
+        }
+        t.pending=[]
+        if status==0 {fuel=left;return 0}
+        // No pixels or query counters were changed. Replay the original
+        // serial failure path against the original budget and deadline.
+        draw(mut t,s,p,src,buffers,tex,mut output,mut fuel,
+            {mut t,s,p,mut m,tri,tex,mut fuel => rows(mut t,s,p,mut m,tri,tex,mut fuel,0)})
+    })
+}
+
+priv fn run_band(t:Target,s:State,p:Program,tex:Textures,
+    lo:u32,hi:u32,budget:i64) -> Strip {
+    let w=t.w.to_u64()
+    let start=lo.to_u64()*w
+    let finish=hi.to_u64()*w
+    let local=Target {w:t.w,h:hi-lo,format:t.format,opaque:t.opaque,depth_bits:t.depth_bits,
+        color:t.color.slice(start*4,finish*4)}
+    if s.depth && !t.depth.is_empty() {local.depth=t.depth.slice(start,finish)}
+    let m=machine(p.fragment)
+    m.r[18]=splat(s.near)
+    m.r[19]=splat(s.far)
+    m.r[20]=splat(s.far-s.near)
+    let left=budget
+    let i=0u64
+    while i<t.pending.len() {
+        let tri=read_triangle(t.pending,i)
+        i+=STRIDE_WORDS
+        tri.bottom=std.num.max(tri.bottom,lo.to_i32())
+        tri.top=std.num.min(tri.top,hi.to_i32())
+        if tri.bottom>=tri.top {continue}
+        let stop=rows(mut local,s,p,mut m,tri,tex,mut left,lo)
+        if !(stop is .Done) {return Strip {target:move local,used:budget-left,stop}}
+    }
+    Strip {target:move local,used:budget-left,stop:.Done}
+}
+
+priv fn finish_bands(mut t:Target,s:State,p:Program,tex:Textures) -> u32 needs {std.tasks.Tasks} {
+    let mid=(t.h/2) & ~1
+    if s.until!=0 && std.perf.now_ns()>=s.until {t.pending=[];return 1286}
+    let (a,b)=all {
+        run_band(t,s,p,tex,0,mid,t.band_low),
+        run_band(t,s,p,tex,mid,t.h,t.band_high)
+    }
+    t.pending=[]
+    if a.stop is .Deadline || b.stop is .Deadline {return 1286}
+    if a.stop is .Fuel || b.stop is .Fuel ||
+        a.used!=t.band_low || b.used!=t.band_high {return 1285}
+    let split=mid.to_u64()*t.w.to_u64()*4
+    t.color.copy_from_slice(0,a.target.color,0,a.target.color.len())
+    t.color.copy_from_slice(split,b.target.color,0,b.target.color.len())
+    t.samples=t.samples.wrapping_add(a.target.samples).wrapping_add(b.target.samples)
+    0
+}
+
+/// Three vertices (xyzw, size, 64 varyings) and six raster fields.
+/// The staging array owns only scalar data. Clip coordinates, signed
+/// zero, subnormals and integer bounds retain their exact bits.
+priv const STRIDE_WORDS:u64 = 213
+priv fn store_triangle(mut out:Vec<f32>,tri:Triangle) {
+    for v in [tri.a,tri.b,tri.c] {
+        out.push(v.x);out.push(v.y);out.push(v.z);out.push(v.w);out.push(v.size)
+        for k in 0..64 {out.push(v.v[k])}
+    }
+    out.push(tri.det);out.push(if tri.front {1.0} else {0.0})
+    out.push(as_bits(tri.left.to_u32()));out.push(as_bits(tri.right.to_u32()))
+    out.push(as_bits(tri.bottom.to_u32()));out.push(as_bits(tri.top.to_u32()))
+}
+priv fn staged_vertex(data:[f32],i:u64) -> Vertex {
+    let v=Vertex {x:data[i],y:data[i+1],z:data[i+2],w:data[i+3],size:data[i+4]}
+    for k in 0..64 {v.v[k]=data[i+5+k]}
+    v
+}
+priv fn read_triangle(data:[f32],i:u64) -> Triangle {
+    Triangle {a:staged_vertex(data,i),b:staged_vertex(data,i+69),c:staged_vertex(data,i+138),
+        det:data[i+207],front:data[i+208]!=0.0,
+        left:data[i+209].to_bits().to_i32(),right:data[i+210].to_bits().to_i32(),
+        bottom:data[i+211].to_bits().to_i32(),top:data[i+212].to_bits().to_i32()}
+}

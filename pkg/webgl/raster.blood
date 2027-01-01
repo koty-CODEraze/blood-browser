@@ -273,6 +273,15 @@ priv fn rows(mut t: Target, s: State, p: Program, mut m: Machine, tri: Triangle,
                     let z = (ea*splat(a.z)+eb*splat(b.z)+ec*splat(c.z))*inv+splat(slope)
                     // Nothing of a hidden quad is written, so it needn't be shaded.
                     if early && mask != 0 { mask = visible(t,s,mask,(iy-origin)*t.w+ix,z) }
+                    if t.band_price!=0 {
+                        let price=if mask!=0 {t.band_price} else {0}
+                        fuel-=price
+                        if fuel<0 {return .Fuel}
+                        let band:u64=if iy<((t.h/2) & ~1) {0} else {1}
+                        if band==0 {t.band_low+=4+price} else {t.band_high+=4+price}
+                        ix+=2
+                        continue
+                    }
                     if mask != 0 {
                         let u = ea*splat(a.w)
                         let v = eb*splat(b.w)

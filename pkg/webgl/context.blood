@@ -42,6 +42,7 @@ pub struct Context {
     fuel: i64 = 150000000
     /// Time all draws took.
     spent: u64 = 0
+    pub completed_bands: u64 = 0
     pub deadline_ns: u64 = 0
     /// A renderer limit truncated a draw; used to emit one warning per context.
     pub draw_cut_off: bool = false
@@ -122,6 +123,10 @@ priv struct State {
     line: f32 = 1.0
 }
 priv struct Target {
+    pending: Vec<f32> = []
+    band_price: i64 = 0
+    band_low: i64 = 0
+    band_high: i64 = 0
     w: u32 = 0
     h: u32 = 0
     color: Vec<u8> = []

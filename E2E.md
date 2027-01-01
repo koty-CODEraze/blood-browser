@@ -77,3 +77,13 @@ The software shader VM recognizes a bounded interpolation loop only when
 the original operations, control flow and register uses match. It retains
 the original loop and fuel checks. Rectangular-grid subexpressions are
 shared only when the constant coefficient and offset bits agree.
+
+The pipe worker can send eligible WebGL draws to two independent row bands
+when the task runtime reports at least six workers. The page waits for both
+bands before returning. A serial pass preserves triangle order and counts
+quad work. Mutable depth, stencil, transform feedback, uncertain shader
+costs and unbounded staging stay on the serial path. The original fuel and
+absolute deadline still apply. If a deadline expires during parallel work,
+the draw reports failure without committing an incomplete band. The partial
+image of a failed draw may therefore differ from the serial renderer.
+Performance.getMetrics reports Work-glTaskWidth and Work-glBandDraws.

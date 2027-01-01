@@ -280,13 +280,13 @@ priv fn serve_assignment(q: Crew, out: std.sync.Sink<Vec<u8>>, mut line: Line, m
             defer back.release()
             scope {
                 let task = fork { jsjit.serve(jobs, back) }
-                let answer = cdp_page(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .Some(move port))
+                let answer = cdp_page_worker(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .Some(move port))
                 jobs.close()
                 let stats = std.tasks.Task.join_ok(move task)
                 if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
                 answer
             }
-        } else { cdp_page(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .None) }
+        } else { cdp_page_worker(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .None) }
     }
     direct = !relayed
     if !live || ticket == 0 { return 0 }
@@ -370,4 +370,22 @@ priv fn turn_marker(ticket: u64, kind: u8) -> std.bytes.Bytes {
     b.push_u32_le(0)
     b.push_u64_le(ticket)
     b
+}
+
+priv fn cdp_page_worker(move io: net.Handle, open: std.json.Value, config: CdpPageConfig, out: std.sync.Sink<Vec<u8>>, sinks: std.sync.Channel<std.sync.Sink<net.Event>>, rest: std.sync.Channel<Vec<u8>>, mut line: Line, mut window: web.WindowSeed, move jit: Option<jsjit.Port>) -> (u64, bool) needs { std.tasks.Tasks, Replies } {
+    // Budget for the page, network and reply tasks before offering two
+    // independent shader bands. No task exists in the pre-fork launcher.
+    if std.tasks.Tasks.width() < 6 || j_str(open,"op") != "open" {
+        return cdp_page(move io,open,config,out,sinks,rest,mut line,mut window,move jit,.None)
+    }
+    let (requests,responses,pool) = webgl.band_worker()
+    defer requests.release()
+    defer responses.release()
+    scope {
+        let task = fork { webgl.serve_bands(requests,responses) }
+        let result = cdp_page(move io,open,config,out,sinks,rest,mut line,mut window,move jit,.Some(move pool))
+        requests.close()
+        std.tasks.Task.join_ok(move task)
+        result
+    }
 }

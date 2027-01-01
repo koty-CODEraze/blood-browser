@@ -1,0 +1,86 @@
+namespace webgl
+
+priv fn lattice_context() -> Context {
+    let g = Context.new(Attributes { two:true,alpha:true,depth:true },129,65)
+    let shaders:Vec<Shader> = [Shader {},Shader { vertex:true,source:"attribute vec3 pos; varying vec3 p; void main(){p=pos; gl_Position=vec4(pos,1.0);}" },Shader {source:lattice_source()}]
+    compile_shader(mut shaders[1])
+    compile_shader(mut shaders[2])
+    let program = Program { vs:1,fs:2 }
+    link(mut program,shaders)
+    assert program.linked
+    g.programs.push(move program)
+    g.program=1
+    g.buffers.push(Buffer {})
+    g.vaos[0].attrs[0] = Attribute { enabled:true,buffer:1,size:3 }
+    for i in 0u32..128 {
+        let z:f32=if i%2==0 {-0.3} else {0.4}
+        for c in [-0.16f32,-0.21,z,0.18,-0.17,z,0.0,0.23,z] {
+            for k in 0u32..4 { g.buffers[1].data.push((c.to_bits()>>(8*k)).to_u8()) }
+        }
+    }
+    g.state=State { viewport:[0,0,129,65],depth:true,compare:515,write_z:false,blend:true,src:770,dst:771 }
+    for j in 0..g.target.depth.len() {
+        if j%9==0 {g.target.depth[j]=0.51}
+    }
+    g.spent=DRAW_ALLOWANCE
+    move g
+}
+
+test "band cost rejects mutable loop bounds and mismatched counter steps" {
+    let s=compile(lattice_source(),false)?
+    assert band_cost(s)==s.code.len().to_i64()+8+7*148
+    for i in 0..s.code.len() {
+        if !(s.code[i].op is .GridLoop) {continue}
+        let bound=s.code[i].b
+        s.code[i].b=6
+        assert band_cost(s)==0
+        s.code[i].b=bound
+        s.code[i+145].b=0
+        assert band_cost(s)==0
+        break
+    }
+}
+
+test "ordered overlapping triangles retain odd boundaries, depth, blending and exact fuel" {
+    for write in [false,true] {
+        let g=lattice_context()
+        let plain=lattice_context()
+        g.state.write_z=write
+        plain.state.write_z=write
+        let args=Args { u:[4,0,384,0,0,0,0,0,0,0,0,0] }
+        let _=execute(mut plain,"drawArrays",args)
+        provide {std.tasks.PoolTasks} {
+            with_pool({move pool=>
+                let _=execute_with_bands(mut g,"drawArrays",args,pool)
+                pool.close()
+            })
+        }
+        assert g.error==0 && plain.error==0 && g.target.pending.is_empty()
+        assert g.target.samples>0 && g.target.samples==plain.target.samples
+        assert g.target.color==plain.target.color && g.target.depth==plain.target.depth && g.fuel==plain.fuel
+        if write {assert g.target.band_low==0 && g.target.band_high==0}
+        else {assert g.target.band_low>0 && g.target.band_high>0}
+    }
+}
+
+test "insufficient fuel and expired deadlines retain serial failures" {
+    for expire in [false,true] {
+        let g=lattice_context()
+        let plain=lattice_context()
+        let args=DrawArgs { indexed:false,instanced:false,u:[4,0,384,0,0,0,0,0,0,0,0,0],resume:true }
+        g.fuel=90000
+        plain.fuel=g.fuel
+        g.state.until=std.perf.now_ns()+if expire {0u64} else {350000000u64}
+        plain.state.until=g.state.until
+        g.target.draw_stop=g.state.until
+        plain.target.draw_stop=g.state.until
+        let price=band_cost(g.programs[1].fragment)
+        assert price>0
+        let _=plan_bands(mut g,args,price)
+        let _=serial_draw(mut plain,move args)
+        assert g.error==1285 && plain.error==1285 && g.draw_cut_off==expire && plain.draw_cut_off==expire
+        assert g.target.pending.is_empty() && !g.target.handed
+        assert g.target.color==plain.target.color && g.target.depth==plain.target.depth
+        assert g.target.samples==plain.target.samples && g.fuel==plain.fuel
+    }
+}

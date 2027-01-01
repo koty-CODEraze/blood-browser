@@ -50,7 +50,7 @@ expected={
  'cdp_console.blood': '14652757885f1a3a460a4e5c55af7721fe5740c6d08aca9d83369eb96850e01b',
  'cdp_cookies.blood': '1c6d00b6ee2a38b4aa8a53e1d40638a4e45266960a14abcc07ddcc429e0b8721',
  'cdp_coverage.blood': '89f36665874867424f41ce183a51af4e7fa4d0db996e59afa8da04d4e1b16b0d',
- 'cdp_cycle.blood': '694cf9a15f0ec3b9da4bf0c2735fcfc897cb9ce580b435da215a7e195d98e576',
+ 'cdp_cycle.blood': '4f1300295756e92e1374a39759b82a9b4cc0632c0d1face99892830e35b3e7d6',
  'cdp_deep.blood': '6e115ee96b6abce7c168fd3e9059146b5453b58b672ceadf14db78f230d851f6',
  'cdp_dom.blood': 'b0a1e4deb87dba07fffc7f5c46a180922ec9c3b7c4b7192d96fae61db7bd6fa9',
  'cdp_download.blood': 'ebc0975c976e47e65bde9aae975165c89154dded08bef068867d4bf6cc481a6c',
@@ -66,7 +66,7 @@ expected={
  'cdp_net.blood': '3825fc6323e92e95e18ce81426ae9fc22a9d898076301acf834e926627b145f8',
  'cdp_objects.blood': '079aea04dc30dcc7bd73aa7cf61140b4d5525c2768e51925854519bcc5d3609e',
  'cdp_observation.blood': '02835c01e59246d41eaf9a325b5769a1583df27ddedd1385244bed610296393b',
- 'cdp_page.blood': 'cf964c08d7356aa0c8466b570d286ffee0c4eec82941fa759450a4ea5c197c93',
+ 'cdp_page.blood': '9e94588dd791ee0af39bc66c2337516958b0aebc1d24fa02e88722bfbb76a76b',
  'cdp_permissions.blood': 'd78328b6744667f463bdd7a29a179cb759d3aeb8822daf45be842ff5f615e2f7',
  'cdp_pool.blood': 'b5ded8c05330e46617cd04e12e91e5cff9d400600fa0165bc40fab114d522c5e',
  'cdp_runtime.blood': '29ca800e51ce2ddbe9c80facb6571c52b6347d2cf07edd0b0b77ba37379b2772',
@@ -177,7 +177,7 @@ def edit(name,s):
  if name=='cdp_target':return cut(s,(345,356),(51,51),(121,121),(128,128),(200,203),(367,377),change={75:'    let page = f.cfg.page.clone()'})
  if name=='cdp_download':return cut(s,(148,148),(170,170))
  if name=='cdp_frames':return cut(s,(244,244))
- if name=='cdp_page':return cut(s,(41,42),(81,82),(127,127),(187,187),(426,433),(659,659),(674,679),(723,726),(728,729),(265,265),(269,269),(275,275),(328,337),(411,412),(422,422),(632,637),(646,654),change={631:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
+ if name=='cdp_page':return cut(s,(41,42),(81,82),(127,127),(187,187),(429,436),(662,662),(677,682),(726,729),(731,732),(265,265),(269,269),(275,275),(328,337),(414,415),(425,425),(635,640),(649,657),change={634:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
  if name=='cdp_commands':return cut(s,(9,10),(14,18),(24,24),(34,34),(57,60))
  return s
 rx=re.compile(r'(?m)^(?:(?://[^\n]*|@[^\n]*)\n)*(?:(?:(?:pub|priv) )?(?:linear |shareable extern )?(fn|const|struct|enum|layer|service) (\w+(?:\.\w+)?)|test ")')

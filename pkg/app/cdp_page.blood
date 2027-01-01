@@ -324,9 +324,9 @@ priv fn take_turn(mut line: Line, rest: std.sync.Channel<Vec<u8>>, mut page: web
     let _ = page.pump(by)
 }
 
-priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfig, out: std.sync.Sink<Vec<u8>>, sinks: std.sync.Channel<std.sync.Sink<net.Event>>, rest: std.sync.Channel<Vec<u8>>, mut line: Line, mut window: web.WindowSeed, move jit: Option<jsjit.Port>) -> (u64, bool) needs { std.tasks.Tasks, Replies } {
+priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfig, out: std.sync.Sink<Vec<u8>>, sinks: std.sync.Channel<std.sync.Sink<net.Event>>, rest: std.sync.Channel<Vec<u8>>, mut line: Line, mut window: web.WindowSeed, move jit: Option<jsjit.Port>, move gl: Option<webgl.Pool>) -> (u64, bool) needs { std.tasks.Tasks, Replies } {
     if j_str(open,"op") == "install" {
-        if move jit is .Some(port) { port.close() }
+        if move jit is .Some(port) { port.close() }; if move gl is .Some(pool) { pool.close() }
         let handle = move io
         let result = app_install(mut handle,open) ?? "{}"
         handle.close()
@@ -339,6 +339,9 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     let events = io.rx.sink()
     let page = web.Page.open(move io, page_options_of(config))
     page.host.attach_jit(move jit)
+    let prior = std.mem.replace(mut page.host.gl_pool,move gl)
+    if move prior is .Some(old) { old.close() }
+    page.host.clock.add("Work-glTaskWidth",std.tasks.Tasks.width())
     page.prepare_navigation(window)
     page.lend_sheet(mut window)
     page.host.tools.connect(out.share(), .Some(web.Relay.new(sinks.sink(), move events)))

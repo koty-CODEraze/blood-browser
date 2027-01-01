@@ -193,6 +193,11 @@ priv fn draw_until_large(mut g: Context, args: DrawArgs) -> Reply {
 /// Draws what `draw_until_large` left: runs the vertices again and skips the triangles it shaded.
 priv fn draw_with_tasks(mut g: Context, args: DrawArgs) -> Reply needs { std.tasks.Tasks } {
     let next = DrawArgs { indexed:args.indexed, instanced:args.instanced, u:args.u, resume:g.target.handed }
+    if !g.target.pending.is_empty() {
+        return draw_render(mut g,next,{mut t,s,p,src,buffers,tex,mut output,mut fuel =>
+            finish_bands(mut t,s,p,tex)
+        })
+    }
     draw_using(mut g,next,{ mut t,s,p,mut m,tri,tex,mut fuel =>
         if t.shaded != 0 {
             t.shaded -= 1
@@ -207,6 +212,12 @@ priv fn draw_with_tasks(mut g: Context, args: DrawArgs) -> Reply needs { std.tas
 
 priv fn draw_using(mut g: Context, args: DrawArgs,
     shade: (mut Target,State,Program,mut Machine,Triangle,Textures,mut i64) -> DrawStop) -> Reply {
+    draw_render(mut g,args,{mut t,s,p,src,buffers,tex,mut output,mut fuel =>
+        draw(mut t,s,p,src,buffers,tex,mut output,mut fuel,shade)
+    })
+}
+priv fn draw_render(mut g: Context, args: DrawArgs,
+    render: (mut Target,State,Program,Source,[Buffer],Textures,mut Stream,mut i64) -> u32) -> Reply {
     g.target.handed = false
     if !args.resume { g.target.shaded = 0 }
     let indexed = args.indexed
@@ -242,12 +253,14 @@ priv fn draw_using(mut g: Context, args: DrawArgs,
         if n > 4000000 || n*g.programs[g.program].out_words.to_u64() > 4194304 { return error(mut g,1285) }
     }
     let before = g.target.samples
-    let err = draw(mut g.target,g.state,g.programs[g.program],src,g.buffers,g.tex,mut output,mut g.fuel,shade)
+    let bands = !g.target.pending.is_empty()
+    let err = render(mut g.target,g.state,g.programs[g.program],src,g.buffers,g.tex,mut output,mut g.fuel)
     let ended = std.perf.now_ns()
     g.spent += ended-began
     // OUT_OF_MEMORY also reports genuine allocation and object-count limits.
     // Warn only when the wall-clock cap, not the instruction budget, ended a draw.
     let handed = g.target.handed
+    if bands && err == 0 && !handed { g.completed_bands += 1 }
     if err == 1286 && !handed && g.state.until == stop { g.draw_cut_off = true }
     if err != 0 && !handed { return error(mut g,if err == 1286 { 1285 } else { err }) }
     if output.on && !handed && !finish_feedback(mut g,output,count*instances) { return error(mut g,1282) }
@@ -332,6 +345,7 @@ pub fn execute(mut g: Context, name: str, a: Args) -> Reply {
 }
 
 pub fn execute_with_pool(mut g: Context, name: str, a: Args, pool: Pool) -> Reply {
+    if pool.bands { return execute_with_bands(mut g,name,a,pool) }
     // The worker sleeps between draws, and its core may slow down meanwhile. It is worth waking only for a triangle
     // that it can split.
     execute_using(mut g,name,a,{ mut context,move args =>
@@ -341,6 +355,32 @@ pub fn execute_with_pool(mut g: Context, name: str, a: Args, pool: Pool) -> Repl
             let reply = draw_until_large(mut context,args)
             if context.target.handed { submit(mut context,pool,move args) } else { move reply }
         } else { serial_draw(mut context,move args) }
+    })
+}
+
+priv fn execute_with_bands(mut g: Context, name: str, a: Args, pool: Pool) -> Reply {
+    // Only independent, fixed-cost work goes through this path.
+    execute_using(mut g,name,a,{ mut context,move args =>
+        if !context.state.stencil && !context.target.color.is_empty() &&
+            context.target.w >= 128 && context.target.w <= 4096 && context.target.h >= 64 &&
+            context.programs[context.program].fragment.code.len() >= 96 {
+            let count=if args.indexed {args.u[1]} else {args.u[2]}
+            if args.u[0]==4 && !args.instanced && count>=384 && count<=12288 &&
+                !context.state.discard && (!context.state.depth || !context.state.write_z) &&
+                context.target.fp.is_empty() && context.target.w.to_u64()*context.target.h.to_u64()<=1048576 &&
+                !context.streams[context.feedback].active &&
+                !context.programs[context.program].vary.any({item=>item.flat}) {
+                let price=band_cost(context.programs[context.program].fragment)
+                if price>0 {
+                    let reply=plan_bands(mut context,args,price)
+                    if context.target.handed {return submit(mut context,pool,move args)}
+                    return move reply
+                }
+            }
+        }
+        // Unproven costs or order-sensitive programs stay on the serial
+        // path. Legacy handoff re-executes and recharges earlier vertices.
+        serial_draw(mut context,move args)
     })
 }
 

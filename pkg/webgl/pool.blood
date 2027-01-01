@@ -2,14 +2,15 @@ namespace webgl
 
 /// One synchronous draw at a time. The page owns the context between
 /// calls and the worker owns it while shading. No JavaScript state crosses.
-priv struct Job { context: Context, args: DrawArgs }
+pub struct Job { context: Context, args: DrawArgs }
 pub linear struct Pool {
+    bands: bool = false
     send: std.sync.Sink<Job>
     replies: std.sync.Channel<Context>
 }
 
 pub fn Pool.close(move pool: Pool) {
-    let Pool { send,replies } = move pool
+    let Pool { send,replies,.. } = move pool
     send.release()
     replies.release()
 }
@@ -19,7 +20,7 @@ pub fn with_pool<R>(body: (move Pool) -> R) -> R needs { std.tasks.Tasks } {
     let replies: std.sync.Channel<Context> = std.sync.Channel.new(1)
     let back = replies.sink()
     let result = scope {
-        let worker = fork { serve(jobs,back) }
+        let worker = fork { serve_bands(jobs,back) }
         let r = body(Pool { send:jobs.sink(),replies:move replies })
         jobs.close()
         std.tasks.Task.join_ok(move worker)
@@ -30,7 +31,7 @@ pub fn with_pool<R>(body: (move Pool) -> R) -> R needs { std.tasks.Tasks } {
     result
 }
 
-priv fn serve(jobs: std.sync.Channel<Job>, back: std.sync.Sink<Context>) needs { std.tasks.Tasks } {
+pub fn serve_bands(jobs: std.sync.Channel<Job>, back: std.sync.Sink<Context>) needs { std.tasks.Tasks } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
         let _ = draw_with_tasks(mut job.context,job.args)
@@ -48,4 +49,14 @@ priv fn submit(mut g: Context, pool: Pool, move args: DrawArgs) -> Reply {
     }
     g = pool.replies.recv() catch { std.sync.ChannelClosed {} => { g.lost = true; return error(mut g,1285) } }
     .Void
+}
+
+/// The CDP page owns a Pool, while its surrounding task owns these
+/// endpoints. Neither is carried by a launcher or shared across contexts.
+pub fn band_worker() -> (std.sync.Channel<Job>, std.sync.Sink<Context>, Pool) {
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(1)
+    let replies: std.sync.Channel<Context> = std.sync.Channel.new(1)
+    let send = jobs.sink()
+    let back = replies.sink()
+    (move jobs,move back,Pool { send:move send,replies:move replies,bands:true })
 }
