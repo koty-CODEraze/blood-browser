@@ -17,6 +17,12 @@ cd ../pipe-build
 blood build app.main --release --lto off --opt 2 -o ../blood-e2e
 ```
 
+For a release comparison with ThinLTO, configure the C compiler and linker
+for the target platform and replace `--lto off` with `--lto thin`. For
+profile-guided optimization, collect a new profile whenever the source
+changes. Check the compiler's discarded function count before comparing
+results. Keep training pages separate from the measured workload.
+
 The generator checks the app source revision before selecting declarations.
 It produces a disposable build tree, leaving the source checkout and the
 upstream tests intact. Run unit tests in the checkout. The generated app
@@ -79,8 +85,11 @@ the original loop and fuel checks. Rectangular-grid subexpressions are
 shared only when the constant coefficient and offset bits agree.
 
 The pipe worker can send eligible WebGL draws to two independent row bands
-when the task runtime reports at least six workers. The page waits for both
-bands before returning. A serial pass preserves triangle order and counts
+when the task runtime reports at least six workers. With eight or more
+workers, a large draw may use four bands if its estimated work is evenly
+distributed. Splits preserve whole 2×2 pixel groups. The page waits for
+all bands and checks each work budget before committing any pixels.
+A serial pass preserves triangle order and counts
 quad work. Mutable depth, stencil, transform feedback, uncertain shader
 costs and unbounded staging stay on the serial path. The original fuel and
 absolute deadline still apply. If a deadline expires during parallel work,
