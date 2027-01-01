@@ -752,6 +752,28 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 rt.array_push(rt.stack[dst], v)
             }
             ARRAY => {
+                // A small dense literal already has all its values in rooted
+                // registers. Reserve its cell and list together on the bump
+                // path, writing every word exactly once. The regular allocator
+                // remains the fallback (especially for small free lists).
+                let cap = b | 1
+                let total = 5 + cap
+                if b > 0 && b <= 16 && rt.bump_end - rt.bump >= total {
+                    let shape = rt.root_shape(rt.proto(P_ARRAY).ix(), CLASS_ARRAY, 1, 0)
+                    if rt.shapes[shape].words == 4 && rt.bump_end - rt.bump >= total {
+                        let o = rt.alloc(total)
+                        let list = o + 4
+                        rt.heap[o] = head(CLASS_ARRAY, shape, 4)
+                        rt.heap[o + 1] = list.to_u64()
+                        rt.heap[o + 2] = Value.uint(b.to_u64()).bits
+                        rt.heap[o + 3] = UNDEFINED.bits
+                        rt.heap[list] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
+                        for i in 0u32..b { rt.heap[list + 1 + i] = rt.stack[base + c + i].bits }
+                        if cap > b { rt.heap[list + 1 + b] = EMPTY.bits }
+                        rt.stack[dst] = Value.object(o)
+                        continue
+                    }
+                }
                 let v = rt.new_array_sized(b)
                 let list = rt.elems(v.ix())
                 for i in 0u32..b { rt.heap[list + 1 + i] = rt.stack[base + c + i].bits }
@@ -762,8 +784,21 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 rt.stack[dst] = closure(mut rt, b, env)
             }
             RECORD => {
-                let o = rt.new_cell(b)
-                for i in 0u32..rt.shapes[b].count { rt.heap[o + 2 + i] = rt.stack[base + c + i].bits }
+                // The literal has its final shape and all inline data slots
+                // already evaluated. Do not fill those slots with undefined
+                // only to overwrite them immediately; still initialize padding.
+                let shape = rt.shapes[b]
+                let count = shape.count
+                let words = shape.words.to_u32()
+                let o = if shape.class == CLASS_OBJECT && shape.hidden == 0 &&
+                    count <= shape.inline_slots.to_u32() && count + 2 <= words {
+                    let at = rt.alloc(words)
+                    rt.heap[at] = head(CLASS_OBJECT, b, words)
+                    rt.heap[at + 1] = 0
+                    for i in count..words - 2 { rt.heap[at + 2 + i] = UNDEFINED.bits }
+                    at
+                } else { rt.new_cell(b) }
+                for i in 0u32..count { rt.heap[o + 2 + i] = rt.stack[base + c + i].bits }
                 rt.stack[dst] = Value.object(o)
             }
             ENUM_NEXT => {
