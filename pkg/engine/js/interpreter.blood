@@ -9,11 +9,47 @@ pub fn Runtime.eval_external(mut rt: Runtime, source: str, name: str) -> Value f
     eval_source(mut rt, source, name, true)?
 }
 
-priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> Value fails { Throw } {
+/// The caller supplies the parenthesized functionDeclaration. Run the script anew:
+/// caching the returned function itself would preserve identity and own properties.
+pub fn Runtime.eval_declaration(mut rt: Runtime, source: str, name: str) -> Value fails { Throw } {
+    rt.host.clock.add("SyntaxFactoryCalls", 1)
+    let reuse = !rt.host.view.debug_evals && !rt.host.tools.recording_coverage
+        && rt.origin_row == 0 && rt.origin_column == 0 && rt.frames.is_empty()
+        && name != "<eval>" && name != "<Function>" && source.len() <= 32768
+        // Tagged template site objects belong to one evaluation of this source.
+        && !source.contains("`")
+    eval_source(mut rt, source, name, false, reuse)?
+}
+
+priv fn simple_factory(tree: js.ast.Program) -> bool {
+    if tree.is_module || tree.list(tree.body).len() != 1 { return false }
+    let stmt = tree.nodes[tree.list(tree.body)[0]]
+    if !(stmt.op is .ExprStmt) { return false }
+    tree.nodes[stmt.a].op is .Function | .Arrow
+}
+
+priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool, declaration: bool = false) -> Value fails { Throw } {
     rt.poll()?
     if source.len() > rt.heap_limit {
         rt.terminated = true
         fail rt.range_error("JavaScript source exceeds heap limit")
+    }
+    if declaration {
+        // Recent units are already resident. No side table, extra JS roots or retained syntax.
+        let i = rt.units.len()
+        let stop = i.saturating_sub(64)
+        while i > stop {
+            i -= 1
+            if !rt.units[i].cdp_factory || rt.units[i].realm != rt.realm { continue }
+            if rt.units[i].tree.text().len() != source.len() || !rt.units[i].tree.text().eq(source) { continue }
+            // A single function expression has no script-level declarations to recheck.
+            let first = rt.units[i].first
+            if rt.funcs[first].start == NIL { continue }
+            rt.host.clock.add("SyntaxFactoryHits", 1)
+            rt.host.clock.add("SyntaxFactoryHitBytes", source.len())
+            let f = closure(mut rt, first, rt.realms[rt.realm].lexical)
+            return rt.call_open(f, rt.global(), [])?
+        }
     }
     let tree = parse_web(mut rt.host, source, external, false) catch {
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
@@ -21,6 +57,12 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
     if !external && !tree.is_module && name == "" {
         let v = immediate_primitive(mut rt, tree, false)?
         if !v.is_empty() { return v }
+    }
+    if declaration && simple_factory(tree) {
+        let i = rt.units.len()
+        let result = rt.eval_program(move tree, name)?
+        rt.units[i].cdp_factory = true
+        return result
     }
     rt.eval_program(move tree, name, external && eligible(rt.host, source.len()))?
 }

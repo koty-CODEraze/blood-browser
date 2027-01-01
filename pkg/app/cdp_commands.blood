@@ -133,6 +133,11 @@ priv fn page_metrics(p: web.Page) -> str {
     ]
     let out: Vec<str> = []
     for m in all { out.push("{\"name\":\"${m.0}\",\"value\":${num(m.1)}}") }
+    for i in 0..p.host.clock.names.len() {
+        if p.host.clock.names[i].starts_with("Syntax") {
+            out.push("{\"name\":\"${p.host.clock.names[i]}\",\"value\":${p.host.clock.us[i]}}")
+        }
+    }
     "[${std.text.join(out, ",")}]"
 }
 

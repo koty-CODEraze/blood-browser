@@ -50,6 +50,37 @@ priv fn may_eval(mut rt: Runtime) fails { Throw } {
 priv fn evaluate_string(mut rt: Runtime, source: [u8], env: Value, receiver: Value, move options: js.parse.Options, within: Option<js.ast.FuncKind> = .None) -> Value fails { Throw } {
     options.web_compat = rt.host.o.scripts
     let direct = options.direct
+    // Only indirect eval while processing a tool request. The caller has
+    // already enforced Trusted Types, CSP and the code-generation policy.
+    if !direct && rt.host.tools.asked { rt.host.clock.add("SyntaxIndirectCalls", 1) }
+    let candidate = !direct && rt.host.tools.asked && !rt.host.view.debug_evals
+        && !rt.host.tools.recording_coverage && !rt.frames.is_empty()
+        && rt.origin_row == 0 && rt.origin_column == 0 && source.len() <= 32768
+    if candidate {
+        // A tagged template object would have to be remade per evaluation.
+        for j in 0..source.len() { if source[j] == 96 { candidate = false; break } }
+    }
+    if candidate {
+        let caller = rt.funcs[rt.frames[rt.frames.len() - 1].func].unit
+        let referrer = rt.modules.referrers.get(caller) ?? caller
+        let i = rt.units.len()
+        let stop = i.saturating_sub(64)
+        while i > stop {
+            i -= 1
+            if !rt.units[i].indirect_factory || rt.units[i].realm != rt.realm { continue }
+            if (rt.modules.referrers.get(i.to_u32()) ?? NIL) != referrer { continue }
+            if rt.units[i].tree.text().len() != source.len() || !rt.units[i].tree.text().eq(source) { continue }
+            let origin = eval_origin(mut rt)
+            if rt.units[i].origin != origin { continue }
+            // A function expression creates no bindings in the surrounding scope.
+            let first = rt.units[i].first
+            let strict = rt.units[i].tree.strict
+            if rt.funcs[first].start == NIL { continue }
+            rt.host.clock.add("SyntaxIndirectHits", 1)
+            rt.host.clock.add("SyntaxIndirectHitBytes", source.len())
+            return invoke_eval(mut rt, first, env, receiver, strict)?
+        }
+    }
     let tree = js.parse.parse(source, js.ast.Goal.Eval, move options) catch {
         js.ast.SyntaxError { message, .. } => { fail rt.syntax_error(message) }
     }
@@ -60,6 +91,12 @@ priv fn evaluate_string(mut rt: Runtime, source: [u8], env: Value, receiver: Val
     if within is .Some(kind) {
         tree.in_function = true
         tree.outer_kind = kind
+    }
+    if candidate && simple_factory(tree) && tree.list(tree.scopes[0].bindings).is_empty() {
+        let i = rt.units.len()
+        let result = evaluate_tree(mut rt, move tree, env, receiver)?
+        rt.units[i].indirect_factory = true
+        return result
     }
     evaluate_tree(mut rt, move tree, env, receiver)?
 }
@@ -95,6 +132,10 @@ priv fn evaluate_tree(mut rt: Runtime, move tree: js.ast.Program, env: Value, re
     let unit = rt.funcs[first].unit
     let strict = rt.units[unit].tree.strict
     if !strict { eval_bindings(mut rt, env, unit)? }
+    invoke_eval(mut rt, first, env, receiver, strict)?
+}
+
+priv fn invoke_eval(mut rt: Runtime, first: u32, env: Value, receiver: Value, strict: bool) -> Value fails { Throw } {
     let scope = rt.new_object_with(NULL, CLASS_ENV, 3)
     rt.set_hidden(scope, 0, env)
     if strict { rt.set_hidden(scope, 2, Value.raw(2)) }

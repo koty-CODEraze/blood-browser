@@ -26,6 +26,9 @@ pub struct Func {
 }
 pub struct Unit {
     pub reusable: bool = false
+    /// A CDP function expression script. Only its bytecode may be reused, within its realm.
+    pub cdp_factory: bool = false
+    pub indirect_factory: bool = false
     pub compiled: u32 = 0
     pub frame_program: u32 = NIL
     /// Parameter names of compiled functions whose `arguments` share variables with them.

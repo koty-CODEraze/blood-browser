@@ -391,6 +391,7 @@ pub fn Page.fresh_document(mut p: Page, url: str) {
     let others = 0u32
     for t in p.host.tops { if !t.closed && t.context != context { others += 1 } }
     if others == 0 { restart_window(mut p, url); return }
+    if p.host.tools.on { p.host.script_cache = js.ScriptCache.new() }
     renew_jit(mut p.host)
     let how = p.host.view.arrival
     let from = p.host.doc.url.clone()
@@ -418,6 +419,19 @@ priv fn restart_window(mut p: Page, url: str) {
     let from = p.host.doc.url.clone()
     let blank = p.host.view.blank
     let sheet = take_sheet(mut p.host)
+    // A CDP page may pass syntax only to its immediate same-origin successor.
+    // Keep neither previous misses nor any heap, global, URL or linked module.
+    if p.host.tools.on {
+        let collect = p.host.script_cache.enabled && p.top == 0 && p.host.at == 0
+            && p.host.documents() == 1 && p.runtimes.len_linear() == 1
+            && p.host.view.scripts.realm == 0 && !p.host.view.opaque_origin
+            && same_origin_url(from, url)
+        p.host.script_cache = js.ScriptCache.new()
+        p.host.script_cache.enabled = window == 0 && (url.starts_with("http://") || url.starts_with("https://"))
+        if collect && p.host.script_cache.enabled {
+            if move (try p.runtimes.pop_linear()) is .Ok(rt) { rt.close_reusing(mut p.host.script_cache) }
+        }
+    }
     reset_page(mut p)
     p.host.view.css.borrow_ua(mut sheet)
     journal_reset(mut p.host, window, 0)

@@ -73,20 +73,31 @@ pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
 
 priv fn eligible(h: web.Host, size: u64) -> bool {
     h.script_cache.enabled && h.o.scripts && size >= 4096 && size <= 2 * 1024 * 1024
+        && (!h.tools.on || (h.at == 0 && h.documents() == 1 && !h.view.opaque_origin))
 }
 
 /// The module loader needs the tree before a realm exists. Always resolve
 /// requests from scratch against this document's base URL and import map.
 pub fn parse_web(mut h: web.Host, source: str, external: bool, module: bool) -> js.ast.Program fails { js.ast.SyntaxError } {
-    let started = if h.o.timings { std.perf.now_ns() } else { 0 }
+    let started = if h.o.timings || (h.tools.on && external) { std.perf.now_ns() } else { 0 }
     if external && eligible(h, source.len()) && matching_tree(h.script_cache, source, module) is .Some(i) {
         if move (try take_tree(mut h.script_cache, i)) is .Ok(cached) {
+            if h.tools.on {
+                h.clock.add("SyntaxHits", 1)
+                h.clock.add("SyntaxHitBytes", source.len())
+                h.clock.add("SyntaxHitUs", (std.perf.now_ns() - started) / 1000)
+            }
             if h.o.timings { h.clock.add("js reuse", (std.perf.now_ns() - started) / 1000) }
             return move cached
         }
     }
     let tree = js.parse.parse(source, if module { .Module } else { .Script },
         js.parse.Options { web_compat: !module && h.o.scripts, lazy: source.len() >= 8192 })?
+    if h.tools.on && external {
+        h.clock.add("SyntaxMisses", 1)
+        h.clock.add("SyntaxMissBytes", source.len())
+        h.clock.add("SyntaxMissUs", (std.perf.now_ns() - started) / 1000)
+    }
     if h.o.timings { h.clock.add("js parse", (std.perf.now_ns() - started) / 1000) }
     move tree
 }
