@@ -199,6 +199,52 @@ priv fn optimize(mut s: Stage) {
             }
             k += 1
         }
+        let u = uses_of(s)
+        // Fold larger pure regions only when no jump can enter their
+        // interior and the full dataflow proves each scratch register dead.
+        let landing: Vec<bool> = Vec.filled(s.code.len()+1,false)
+        for c in s.code { if c.op is .Repeat | .Skip { landing[c.dst] = true } }
+        let i = s.per_draw
+        while i + 2 < s.code.len() {
+            let x = s.code[i]
+            let y = s.code[i+1]
+            let z = s.code[i+2]
+            if x.op is .Sub && y.op is .Mul && z.op is .Mad &&
+                z.b == x.dst && z.c == y.dst && y.dst != x.dst && private_chain(s,u,i,2,99) &&
+                !landing[i+1] && !landing[i+2] {
+                s.code[i].op = .Lerp
+                i += 3
+                continue
+            }
+            if x.op is .Add && y.op is .Add && z.op is .Add && i + 9 < s.code.len() {
+                let one = s.code[i+3]
+                let two = s.code[i+4]
+                let three = s.code[i+5]
+                let wave = s.code[i+6]
+                if one.op is .Dot3 && wave.op is .SinFract &&
+                    one.a == y.dst && two.a == x.dst && three.a == z.dst &&
+                    wave.a == three.dst && x.dst != y.dst && x.dst != z.dst &&
+                    x.dst != one.dst && y.dst != z.dst && z.dst != one.dst && z.dst != two.dst &&
+                    i + 10 < s.code.len() && s.code[i+10].op is .Sel &&
+                    s.code[i+10].b == s.code[i+9].dst && private_chain(s,u,i,10,7) {
+                    let interior = false
+                    for j in i+1..i+11 { if landing[j] { interior = true; break } }
+                    if interior { i += 1; continue }
+                    s.code[i].op = .OffsetHash
+                    i += 11
+                    continue
+                }
+            }
+            i += 1
+        }
+        if s.code.len() >= 107 {
+            for at in s.per_draw..s.code.len() {
+                if !grid_shape(s,u,at) { continue }
+                let interior = false
+                for j in at+1..at+107 { if landing[j] { interior = true; break } }
+                if !interior { s.code[at].op = .Grid }
+            }
+        }
     }
 }
 
@@ -237,4 +283,63 @@ priv fn draw_constants(mut s: Stage) {
         code.push(c)
     }
     s.code = move code
+}
+
+/// Only intermediate single-assignment registers with all reads accounted for
+/// by the pattern may be omitted. The scaled sine feeds both floor and subtract.
+priv fn private_chain(s: Stage, u: Uses, i: u64, len: u64, twice: u64) -> bool {
+    for k in 0..len {
+        let r = s.code[i+k].dst
+        let count: u32 = if k == twice { 2 } else { 1 }
+        if u.kept[r] || u.ranged[r] || u.writes[r] != 1 || u.reads[r] != count { return false }
+    }
+    true
+}
+/// Recognize a complete masked trilinear interpolation of eight scalar
+/// hashes. Nothing depends on the application's shader names, constants,
+/// or uniforms. The first point is unshifted. All other offsets and all
+/// coefficients may differ, but must be immutable for the draw.
+priv fn grid_shape(s: Stage, u: Uses, i: u64) -> bool {
+    if i + 106 >= s.code.len() || !(s.code[i].op is .Dot3) ||
+        !(s.code[i+3].op is .SinFract) || s.code[i+3].a != s.code[i+2].dst ||
+        !private_chain(s,u,i,7,4) { return false }
+    let mask = s.code[i+7].a
+    let base = [s.code[i+1].a,s.code[i].a,s.code[i+2].a]
+    let offset: [u64;8] = [0,8,22,33,50,61,75,86]
+    for k in offset {
+        let at = i + k
+        if k != 0 {
+            if !(s.code[at].op is .OffsetHash) { return false }
+            for d in 0..3 {
+                let add = s.code[at+d]
+                if add.a != base[d] || u.kept[add.b] || u.writes[add.b]!=0 { return false }
+            }
+            at += 3
+        }
+        for d in 0..5 {
+            if d == 3 { continue }
+            let r = s.code[at+d].b
+            if u.kept[r] || u.writes[r]!=0 { return false }
+        }
+        let sel = s.code[at+7]
+        if !(sel.op is .Sel) || sel.b != s.code[at+6].dst ||
+            sel.a != mask || sel.c != sel.dst || !private_chain(s,u,at+7,1,0) { return false }
+    }
+    // Check each mix's producers, the shared weights and the one minus
+    // weight input. The internal results have one reader, the next mix.
+    let mix: [u64;7] = [19,44,47,72,97,100,103]
+    let left: [u64;7] = [7,32,21,60,85,74,49]
+    let right: [u64;7] = [18,43,46,71,96,99,102]
+    let weights: [u64;7] = [19,19,47,19,19,47,103]
+    for k in 0..7 {
+        let at = i + mix[k]
+        let sub = s.code[at]
+        let mul = s.code[at+1]
+        let add = s.code[at+2]
+        if !(sub.op is .Lerp) || sub.a != s.code[i+19].a || sub.b != s.code[i+weights[k]].b ||
+            mul.b != sub.b || mul.a != s.code[i+right[k]].dst || add.a != s.code[i+left[k]].dst ||
+            !private_chain(s,u,at+2,1,99) { return false }
+    }
+    let out = s.code[i+106]
+    out.op is .Sel && out.a == mask && out.b == s.code[i+105].dst
 }

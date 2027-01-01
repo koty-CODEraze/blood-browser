@@ -12,7 +12,7 @@ priv enum Op {
     ILt, ILe, ULt, ULe, IEq, INe, And, Or, Xor, Shl, Shr, UShr,
     FtoI, FtoU, ItoF, UtoF, Half, Unhalf,
     // Below: what isn't a function of two registers.
-    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract
+    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract, OffsetHash, Lerp, Grid
 }
 @derive(Copy)
 priv struct Ins { op: Op, dst: u32, a: u32, b: u32 = 0, c: u32 = 0 }
@@ -149,7 +149,7 @@ priv fn slow(op: Op, x: simd<f32,4>, y: simd<f32,4>) -> simd<f32,4> {
     for i in 0..4 { a[i] = scalar(op,a[i],b[i]) }
     std.simd.f32x4.from_array(a)
 }
-priv struct Machine { r: Vec<simd<f32,4>>, start: u64 = 0 }
+priv struct Machine { r: Vec<simd<f32,4>>, start: u64 = 0, grid: Vec<GridCell> = [] }
 priv fn machine(s: Stage) -> Machine {
     let m = Machine { r:[] }
     for v in s.seed { m.r.push(splat(v)) }
@@ -180,6 +180,42 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
             .Max => std.simd.f32x4.select(a < b,b,a)
             .Abs => std.simd.f32x4.abs(a)
             .Sqrt => std.simd.f32x4.sqrt(a)
+            .Grid => {
+                grid_eval(mut m,s,pc-1,loops)
+                pc += 106
+                continue
+            }
+            .OffsetHash => {
+                let y = s.code[pc]
+                let z = s.code[pc+1]
+                let one = s.code[pc+2]
+                let two = s.code[pc+3]
+                let three = s.code[pc+4]
+                let product = s.code[pc+6]
+                let choose = s.code[pc+9]
+                let xval = a + b
+                let yval = m.r[y.a] + m.r[y.b]
+                let zval = m.r[z.a] + m.r[z.b]
+                let first = yval * m.r[one.b]
+                let subtotal = xval * m.r[two.b] + first
+                let dot = zval * m.r[three.b] + subtotal
+                let sine = sin_quad(dot)
+                let value = sine * m.r[product.b]
+                let t = value.to_array()
+                let whole = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+                m.r[choose.dst] = std.simd.f32x4.select(m.r[choose.a] != splat(0.0),value - whole,m.r[choose.c])
+                pc += 10
+                continue
+            }
+            .Lerp => {
+                let prod = s.code[pc]
+                let last = s.code[pc+1]
+                let inverse = a - b
+                let right = m.r[prod.a] * m.r[prod.b]
+                m.r[last.dst] = m.r[last.a] * inverse + right
+                pc += 2
+                continue
+            }
             .Dot3 => {
                 let second = s.code[pc]
                 let third = s.code[pc+1]
@@ -289,4 +325,62 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
         m.r[ins.dst] = v
     }
     true
+}
+/// Draw-local, bounded direct-mapped cache. The loop counter selects a
+/// slot only. Both PC and all input lane bits must match before reuse.
+/// Keep the original code in place, preserving loop offsets and fuel.
+priv struct GridCell {
+    tag: u64
+    x: simd<f32,4>
+    y: simd<f32,4>
+    z: simd<f32,4>
+    corners: [simd<f32,4>;8]
+}
+priv fn equal_bits(x: simd<f32,4>, y: simd<f32,4>) -> bool {
+    let a = x.to_array()
+    let b = y.to_array()
+    a[0].to_bits()==b[0].to_bits() && a[1].to_bits()==b[1].to_bits() &&
+        a[2].to_bits()==b[2].to_bits() && a[3].to_bits()==b[3].to_bits()
+}
+priv fn corner(m: Machine, s: Stage, i: u64, x: simd<f32,4>, y: simd<f32,4>, z: simd<f32,4>) -> simd<f32,4> {
+    let first = y * m.r[s.code[i].b]
+    let second = x * m.r[s.code[i+1].b] + first
+    let dot = z * m.r[s.code[i+2].b] + second
+    let value = sin_quad(dot) * m.r[s.code[i+4].b]
+    let t = value.to_array()
+    value - std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+}
+priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
+    let x = m.r[s.code[i+1].a]
+    let y = m.r[s.code[i].a]
+    let z = m.r[s.code[i+2].a]
+    let slot = loops % 32
+    if m.grid.len()==0 {
+        m.grid = Vec.filled(32,GridCell {tag:0,x:x,y:y,z:z,corners:[x,x,x,x,x,x,x,x]})
+    }
+    if m.grid[slot].tag != i+1 || !equal_bits(x,m.grid[slot].x) ||
+        !equal_bits(y,m.grid[slot].y) || !equal_bits(z,m.grid[slot].z) {
+        m.grid[slot].x = x
+        m.grid[slot].y = y
+        m.grid[slot].z = z
+        m.grid[slot].tag = i+1
+        m.grid[slot].corners[0] = corner(m,s,i,x,y,z)
+        let offset: [u64;7] = [8,22,33,50,61,75,86]
+        for k in 0..7 {
+            let at = i + offset[k]
+            let xx = x + m.r[s.code[at].b]
+            let yy = y + m.r[s.code[at+1].b]
+            let zz = z + m.r[s.code[at+2].b]
+            m.grid[slot].corners[k+1] = corner(m,s,at+3,xx,yy,zz)
+        }
+    }
+    let c = m.grid[slot].corners
+    let unit = m.r[s.code[i+19].a]
+    let u = m.r[s.code[i+19].b]
+    let v = m.r[s.code[i+47].b]
+    let w = m.r[s.code[i+103].b]
+    let low = (c[0]*(unit-u)+c[1]*u)*(unit-v) + (c[2]*(unit-u)+c[3]*u)*v
+    let high = (c[4]*(unit-u)+c[5]*u)*(unit-v) + (c[6]*(unit-u)+c[7]*u)*v
+    let last = s.code[i+106]
+    m.r[last.dst] = std.simd.f32x4.select(m.r[last.a] != splat(0.0),low*(unit-w)+high*w,m.r[last.c])
 }
