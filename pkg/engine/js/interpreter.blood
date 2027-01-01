@@ -390,9 +390,13 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
         let b = (ins >> 16) & 255
         let c = ins >> 24
         if ins & 128 != 0 {
-            a = rt.code[pc]
-            b = rt.code[pc + 1]
-            c = rt.code[pc + 2]
+            // One checked window. Widen before adding so a truncated
+            // instruction cannot wrap the slice end back into the vector.
+            let start = pc.to_u64()
+            let operands = rt.code[start..start + 3]
+            a = operands[0]
+            b = operands[1]
+            c = operands[2]
             pc += 3
         }
         let dst = base + a

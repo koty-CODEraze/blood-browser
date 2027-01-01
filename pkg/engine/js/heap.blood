@@ -79,6 +79,7 @@ pub fn Runtime.val(rt: Runtime, at: u32) -> Value { Value { bits: rt.heap[at] } 
 @inline(always)
 pub fn Runtime.set_val(mut rt: Runtime, at: u32, v: Value) { rt.heap[at] = v.bits }
 
+@inline(always)
 @overflow(wrap)
 priv fn cell_words(h: u64) -> u32 {
     match (h >> 32).to_u8() {
@@ -377,6 +378,11 @@ pub fn Runtime.mark_cell(mut rt: Runtime, cell: u32) {
     let h = rt.heap[cell]
     if h & HF_MARK == 0 {
         rt.heap[cell] = h | HF_MARK
+        // Keep the liveness bit for atoms, weak keys, text compaction
+        // and sweep. Only cells with no outgoing edges can stop here.
+        let kind = (h >> 32).to_u8()
+        if kind == KIND_STRING && h & HF_ROPE == 0 { return }
+        if kind == KIND_BIGINT || kind == KIND_RAW { return }
         rt.marks.push(cell)
     }
 }
@@ -389,7 +395,7 @@ priv fn mark_words(mut rt: Runtime, from: u32, to: u32) {
 }
 
 priv fn mark_shape(mut rt: Runtime, shape: u32) {
-    if rt.shapes[shape].marked { return }
+    // Called once per shape in mark_roots, before any worklist drain.
     rt.shapes[shape].marked = true
     let s = rt.shapes[shape]
     if s.proto != 0 { rt.mark_cell(s.proto) }
@@ -400,6 +406,17 @@ priv fn mark_shape(mut rt: Runtime, shape: u32) {
             if k >= OBJECT_BITS { rt.mark_cell(k.to_u32()) }
         }
     }
+}
+
+// mark_roots has already visited every shape, prototype and key table.
+// Cell zero represents both absent lists, and is marked once in mark_roots.
+@inline(always)
+priv fn mark_object_lists(mut rt: Runtime, w: u64) {
+    if w == 0 { return }
+    let elements = w.to_u32()
+    let slots = (w >> 32).to_u32()
+    if elements != 0 { rt.mark_cell(elements) }
+    if slots != 0 { rt.mark_cell(slots) }
 }
 
 priv fn drain_marks(mut rt: Runtime) {
@@ -431,29 +448,23 @@ priv fn drain_marks(mut rt: Runtime) {
             KIND_FREE => {}
             CLASS_WEAK_REF => {
                 // The target in slot 0 isn't marked; `clear_weak` looks at it later.
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
+                mark_object_lists(mut rt, w)
                 mark_words(mut rt, at + 3, at + (h >> 48).to_u32())
                 rt.weak.push(at)
             }
             CLASS_WEAK_MAP => {
                 // Slot 0 is the table, a list of key, value pairs. See `mark_ephemerons`.
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
+                mark_object_lists(mut rt, w)
                 mark_words(mut rt, at + 3, at + (h >> 48).to_u32())
                 rt.weak.push(at)
             }
             _ => {
                 let kind = (h >> 32).to_u8()
                 if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL || kind == CLASS_GLOBAL { web.trace_binding(mut rt, at) }
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
+                mark_object_lists(mut rt, w)
                 mark_words(mut rt, at + 2, at + (h >> 48).to_u32())
             }
         }
@@ -723,7 +734,6 @@ priv fn collection(mut rt: Runtime, partial: bool) {
     rt.bump_end = 0
     rt.marks.clear()
     rt.weak.clear()
-    for i in 0..rt.shapes.len() { rt.shapes[i].marked = false }
     for i in 0..rt.tables.len() { rt.tables[i].marked = false }
     mark_roots(mut rt)
     drain_marks(mut rt)
@@ -755,6 +765,7 @@ priv fn collection(mut rt: Runtime, partial: bool) {
 }
 
 priv fn mark_roots(mut rt: Runtime) {
+    rt.mark_cell(0)
     js.wasm.trace(mut rt)
     for i in 0..rt.kept.len() { rt.mark(Value { bits: rt.kept.items_view()[i] }) }
     for i in 0..rt.intrinsics.len() { rt.mark(rt.intrinsics[i]) }
@@ -794,6 +805,10 @@ priv fn sweep(mut rt: Runtime, partial: bool) {
     rt.max_run = 0
     rt.live_chars.clear()
     rt.live_wide.clear()
+    // Sweep only finalizes host state and backing buffers. The text
+    // stores cannot grow in this loop. Avoid unused offset worklists.
+    let before = rt.latin.len() + rt.wide.len() * 2
+    let compact = before > 1_048_576 || before > rt.heap_limit / 4
     let at: u32 = 2
     let end = rt.heap.len().to_u32()
     let run: u32 = 0
@@ -803,7 +818,7 @@ priv fn sweep(mut rt: Runtime, partial: bool) {
         let n = cell_words(h)
         if h & HF_MARK != 0 {
             rt.heap[at] = h & ~HF_MARK
-            if (h >> 32).to_u8() == KIND_STRING && h & HF_ROPE == 0 {
+            if compact && (h >> 32).to_u8() == KIND_STRING && h & HF_ROPE == 0 {
                 // Strings completely within [0, entry.latin/wide) cannot move during partial GC
                 // and cannot extend compact_text's initial pinned range.
                 let off = rt.heap[at + 1].to_u32().to_u64()
@@ -834,8 +849,7 @@ priv fn sweep(mut rt: Runtime, partial: bool) {
         else { rt.retire(run, end) }
     }
     rt.heap[0] = KIND_LIST.to_u64() << 32
-    let before = rt.latin.len() + rt.wide.len() * 2
-    if before > 1_048_576 || before > rt.heap_limit / 4 { compact_text(mut rt) }
+    if compact { compact_text(mut rt) }
     rt.live_bytes = live * 8 + rt.latin.len() + rt.wide.len() * 2 + rt.buffer_bytes + rt.metadata_bytes
 }
 
