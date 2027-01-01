@@ -1,0 +1,44 @@
+namespace webgl
+
+test "quarter scheduling requires sufficient task width and balanced predicted work" {
+    let t=Target {h:151,band_low:20000000,band_high:20000000,band_first:10000000,band_third:10000000}
+    assert !balanced_quarters(t,7)
+    assert balanced_quarters(t,8)
+    t.band_third=1000
+    assert !balanced_quarters(t,18)
+    t.band_low=8000000
+    t.band_high=8000000
+    t.band_first=4000000
+    t.band_third=4000000
+    assert !balanced_quarters(t,18)
+}
+
+test "four bands on odd dimensions preserve blended samples and commit only on exact fuel" {
+    for mismatch in [false,true] {
+        let g=lattice_context()
+        let plain=lattice_context()
+        g.state.viewport=[0,-128,129,325]
+        plain.state.viewport=g.state.viewport
+        let args=DrawArgs {indexed:false,instanced:false,u:[4,0,384,0,0,0,0,0,0,0,0,0]}
+        let price=band_cost(g.programs[1].fragment)
+        assert price>0
+        let _=plan_bands(mut g,args,price)
+        assert g.target.handed && g.error==0 && !g.target.pending.is_empty()
+        assert g.target.band_first>0 && g.target.band_low>g.target.band_first
+        assert g.target.band_third>0 && g.target.band_high>g.target.band_third
+        if mismatch { g.target.band_high+=1 }
+        let status=provide {std.tasks.PoolTasks} {
+            finish_quarters(mut g.target,g.state,g.programs[1],g.tex)
+        }
+        assert g.target.pending.is_empty()
+        if mismatch {
+            assert status==1285 && g.target.samples==0
+        } else {
+            let _=serial_draw(mut plain,move args)
+            assert status==0 && plain.error==0
+            assert g.fuel==plain.fuel && g.target.samples==plain.target.samples
+            assert g.target.samples>0
+        }
+        assert g.target.color==plain.target.color && g.target.depth==plain.target.depth
+    }
+}

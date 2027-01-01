@@ -60,6 +60,7 @@ priv fn plan_bands(mut g: Context,args:DrawArgs,price:i64) -> Reply {
     draw_render(mut g,args,{mut t,s,p,src,buffers,tex,mut output,mut fuel =>
         t.band_price=price
         t.band_low=0; t.band_high=0
+        t.band_first=0; t.band_third=0
         let left=fuel
         let status=draw(mut t,s,p,src,buffers,tex,mut output,mut left,
             {mut t,s,p,mut m,tri,tex,mut fuel =>
@@ -108,9 +109,54 @@ priv fn run_band(t:Target,s:State,p:Program,tex:Textures,
     Strip {target:move local,used:budget-left,stop:.Done}
 }
 
+/// Reserve the same four slots for the page, transport and other tasks
+/// as in the two-band route. Only split large and balanced workloads.
+/// The quarters own disjoint, even-aligned ranges of whole 2x2 quads.
+priv fn balanced_quarters(t:Target,width:u64) -> bool {
+    let total=t.band_low+t.band_high
+    if width<8 || t.h<64 || total<32000000 { return false }
+    for cost in [t.band_first,t.band_low-t.band_first,t.band_third,t.band_high-t.band_third] {
+        if cost<total/8 || cost>3*total/8 {return false}
+    }
+    true
+}
+
+priv fn finish_quarters(mut t:Target,s:State,p:Program,tex:Textures) -> u32 needs {std.tasks.Tasks} {
+    let first=(t.h/4) & ~1
+    let mid=(t.h/2) & ~1
+    let third=(t.h*3/4) & ~1
+    let x=t.band_first
+    let y=t.band_low-x
+    let z=t.band_third
+    let w=t.band_high-z
+    let (a,b,c,d)=all {
+        run_band(t,s,p,tex,0,first,x),
+        run_band(t,s,p,tex,first,mid,y),
+        run_band(t,s,p,tex,mid,third,z),
+        run_band(t,s,p,tex,third,t.h,w)
+    }
+    t.pending=[]
+    if a.stop is .Deadline || b.stop is .Deadline ||
+        c.stop is .Deadline || d.stop is .Deadline {return 1286}
+    if a.stop is .Fuel || b.stop is .Fuel || c.stop is .Fuel || d.stop is .Fuel ||
+        a.used!=x || b.used!=y || c.used!=z || d.used!=w {return 1285}
+    // Commit only after checking all four statuses and exact budgets.
+    let offset=0u64
+    for band in [move a,move b,move c,move d] {
+        let count=band.target.color.len()
+        t.color.copy_from_slice(offset,band.target.color,0,count)
+        offset+=count
+        t.samples=t.samples.wrapping_add(band.target.samples)
+    }
+    0
+}
+
 priv fn finish_bands(mut t:Target,s:State,p:Program,tex:Textures) -> u32 needs {std.tasks.Tasks} {
     let mid=(t.h/2) & ~1
     if s.until!=0 && std.perf.now_ns()>=s.until {t.pending=[];return 1286}
+    if balanced_quarters(t,std.tasks.Tasks.width()) {
+        return finish_quarters(mut t,s,p,tex)
+    }
     let (a,b)=all {
         run_band(t,s,p,tex,0,mid,t.band_low),
         run_band(t,s,p,tex,mid,t.h,t.band_high)

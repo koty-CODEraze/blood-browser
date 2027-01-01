@@ -277,8 +277,13 @@ priv fn rows(mut t: Target, s: State, p: Program, mut m: Machine, tri: Triangle,
                         let price=if mask!=0 {t.band_price} else {0}
                         fuel-=price
                         if fuel<0 {return .Fuel}
-                        let band:u64=if iy<((t.h/2) & ~1) {0} else {1}
-                        if band==0 {t.band_low+=4+price} else {t.band_high+=4+price}
+                        if iy<((t.h/2) & ~1) {
+                            t.band_low+=4+price
+                            if iy<((t.h/4) & ~1) {t.band_first+=4+price}
+                        } else {
+                            t.band_high+=4+price
+                            if iy<((t.h*3/4) & ~1) {t.band_third+=4+price}
+                        }
                         ix+=2
                         continue
                     }

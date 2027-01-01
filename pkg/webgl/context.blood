@@ -127,6 +127,9 @@ priv struct Target {
     band_price: i64 = 0
     band_low: i64 = 0
     band_high: i64 = 0
+    // Subtotals already included in low and high respectively.
+    band_first: i64 = 0
+    band_third: i64 = 0
     w: u32 = 0
     h: u32 = 0
     color: Vec<u8> = []
