@@ -12,7 +12,7 @@ priv enum Op {
     ILt, ILe, ULt, ULe, IEq, INe, And, Or, Xor, Shl, Shr, UShr,
     FtoI, FtoU, ItoF, UtoF, Half, Unhalf,
     // Below: what isn't a function of two registers.
-    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract, OffsetHash, Lerp, Grid, Smooth3
+    Mad, Dx, Dy, Repeat, Skip, Stop, Fill, Load, Store, Sample, Size, Dot3, SinFract, OffsetHash, Lerp, Grid, Smooth3, GridLoop
 }
 @derive(Copy)
 priv struct Ins { op: Op, dst: u32, a: u32, b: u32 = 0, c: u32 = 0 }
@@ -180,18 +180,66 @@ priv fn run(mut m: Machine, s: Stage, tex: Textures, mut fuel: i64) -> bool {
             .Max => std.simd.f32x4.select(a < b,b,a)
             .Abs => std.simd.f32x4.abs(a)
             .Sqrt => std.simd.f32x4.sqrt(a)
+
+            .GridLoop => {
+                let i = pc-1
+                while true {
+                    let x = m.r[ins.a].to_array()
+                    let y = m.r[ins.b].to_array()
+                    for j in 0..4 { x[j] = truth(x[j].to_bits().to_i32() < y[j].to_bits().to_i32()) }
+                    m.r[ins.dst] = std.simd.f32x4.from_array(x)
+                    let branch = s.code[i+1]
+                    m.r[branch.dst] = m.r[branch.a]*m.r[branch.b]
+                    let skip = s.code[i+2]
+                    if none(m.r[skip.a]) { pc=skip.dst.to_u64();break }
+                    let mask = s.code[i+3]
+                    m.r[mask.dst] = m.r[mask.a]
+                    let top = m.r[s.code[i+22].a]
+                    let scale = m.r[s.code[i+19].a]
+                    let x = m.r[s.code[i+4].a]
+                    let y = m.r[s.code[i+5].a]
+                    let z = m.r[s.code[i+6].a]
+                    let ix = grid_floor(x)
+                    let iy = grid_floor(y)
+                    let iz = grid_floor(z)
+                    let fx = x-ix
+                    let fy = y-iy
+                    let fz = z-iz
+                    interpolate(mut m,s,i+28,loops,ix,iy,iz,
+                        fx*fx*(top-scale*fx),fy*fy*(top-scale*fy),fz*fz*(top-scale*fz))
+                    let acc = s.code[i+135]
+                    let value = m.r[acc.a]*m.r[acc.b]+m.r[acc.c]
+                    let save = s.code[i+136]
+                    m.r[save.dst] = std.simd.f32x4.select(m.r[save.a]!=splat(0.0),value,m.r[save.c])
+                    let p = s.code[i+137]
+                    let q = s.code[i+138]
+                    let r = s.code[i+139]
+                    let out = [m.r[p.a]*m.r[p.b]+m.r[p.c],m.r[q.a]*m.r[q.b]+m.r[q.c],m.r[r.a]*m.r[r.b]+m.r[r.c]]
+                    for d in 0..3 {
+                        let c = s.code[i+140+d]
+                        m.r[c.dst] = std.simd.f32x4.select(m.r[c.a]!=splat(0.0),out[d],m.r[c.c])
+                    }
+                    let mul = s.code[i+143]
+                    let sel = s.code[i+144]
+                    m.r[sel.dst] = std.simd.f32x4.select(m.r[sel.a]!=splat(0.0),m.r[mul.a]*m.r[mul.b],m.r[sel.c])
+                    let add = s.code[i+145]
+                    let left = m.r[add.a].to_array()
+                    let right = m.r[add.b].to_array()
+                    for j in 0..4 { left[j] = as_bits(left[j].to_bits()+right[j].to_bits()) }
+                    let increment = std.simd.f32x4.from_array(left)
+                    let last = s.code[i+146]
+                    m.r[last.dst] = std.simd.f32x4.select(m.r[last.a]!=splat(0.0),increment,m.r[last.c])
+                    if none(m.r[s.code[i+147].a]) { pc=i+148;break }
+                    loops+=1
+                    if loops>65536 {return false}
+                    fuel-=148
+                    if fuel<0 {return false}
+                }
+                continue
+            }
             .Smooth3 => {
                 let i = pc-1
-                let top = m.r[s.code[i+15].a]
-                let scale = m.r[s.code[i+12].a]
-                for j in 0..3 {
-                    let x = m.r[s.code[i+j].a]
-                    let t = x.to_array()
-                    let integral = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
-                    let f = x - integral
-                    m.r[s.code[i+j].dst] = integral
-                    m.r[s.code[i+18+j].dst] = (f*f)*(top-scale*f)
-                }
+                smooth3(mut m,s,i)
                 pc += 20
                 continue
             }
@@ -375,6 +423,14 @@ priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
     let x = m.r[s.code[i+1].a]
     let y = m.r[s.code[i].a]
     let z = m.r[s.code[i+2].a]
+    let u = m.r[s.code[i+19].b]
+    let v = m.r[s.code[i+47].b]
+    let w = m.r[s.code[i+103].b]
+    interpolate(mut m,s,i,loops,x,y,z,u,v,w)
+}
+priv fn interpolate(mut m: Machine,s: Stage,i:u64,loops:u32,
+    x:simd<f32,4>,y:simd<f32,4>,z:simd<f32,4>,
+    u:simd<f32,4>,v:simd<f32,4>,w:simd<f32,4>) {
     let slot = loops % 32
     if m.grid.len()==0 {
         m.sine = Vec.filled(1024,SineRecord {bits:0,y:0.0})
@@ -386,23 +442,25 @@ priv fn grid_eval(mut m: Machine, s: Stage, i: u64, loops: u32) {
         m.grid[slot].y = y
         m.grid[slot].z = z
         m.grid[slot].tag = i+1
-        let first = corner(mut m,s,i,x,y,z)
-        m.grid[slot].corners[0] = first
-        let offset: [u64;7] = [8,22,33,50,61,75,86]
-        for k in 0..7 {
-            let at = i + offset[k]
-            let xx = x + m.r[s.code[at].b]
-            let yy = y + m.r[s.code[at+1].b]
-            let zz = z + m.r[s.code[at+2].b]
-            let value = corner(mut m,s,at+3,xx,yy,zz)
-            m.grid[slot].corners[k+1] = value
+        if s.code[i].c==1 {
+            let block = cartesian_corners(mut m,s,i,x,y,z)
+            m.grid[slot].corners = block
+        } else {
+            let first = corner(mut m,s,i,x,y,z)
+            m.grid[slot].corners[0] = first
+            let offset: [u64;7] = [8,22,33,50,61,75,86]
+            for k in 0..7 {
+                let at = i + offset[k]
+                let xx = x + m.r[s.code[at].b]
+                let yy = y + m.r[s.code[at+1].b]
+                let zz = z + m.r[s.code[at+2].b]
+                let value = corner(mut m,s,at+3,xx,yy,zz)
+                m.grid[slot].corners[k+1] = value
+            }
         }
     }
     let c = m.grid[slot].corners
     let unit = m.r[s.code[i+19].a]
-    let u = m.r[s.code[i+19].b]
-    let v = m.r[s.code[i+47].b]
-    let w = m.r[s.code[i+103].b]
     let low = (c[0]*(unit-u)+c[1]*u)*(unit-v) + (c[2]*(unit-u)+c[3]*u)*v
     let high = (c[4]*(unit-u)+c[5]*u)*(unit-v) + (c[6]*(unit-u)+c[7]*u)*v
     let last = s.code[i+106]
@@ -438,4 +496,56 @@ priv fn cached_sine(mut m: Machine, x:simd<f32,4>) -> simd<f32,4> {
     let a = x.to_array()
     for k in 0..4 { a[k] = memo_sin(mut m,a[k]) }
     std.simd.f32x4.from_array(a)
+}
+
+priv fn smooth3(mut m: Machine,s:Stage,i:u64) {
+    let top = m.r[s.code[i+15].a]
+    let scale = m.r[s.code[i+12].a]
+    for j in 0..3 {
+        let x = m.r[s.code[i+j].a]
+        let t = x.to_array()
+        let integral = std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+        let f = x - integral
+        m.r[s.code[i+j].dst] = integral
+        m.r[s.code[i+18+j].dst] = (f*f)*(top-scale*f)
+    }
+}
+
+priv fn grid_floor(x:simd<f32,4>) -> simd<f32,4> {
+    let t = x.to_array()
+    std.simd.f32x4.from_array([t[0].floor(),t[1].floor(),t[2].floor(),t[3].floor()])
+}
+
+priv fn hash_value(mut m: Machine, dot:simd<f32,4>, factor:simd<f32,4>) -> simd<f32,4> {
+    let value = cached_sine(mut m,dot)*factor
+    let f = value.to_array()
+    value-std.simd.f32x4.from_array([f[0].floor(),f[1].floor(),f[2].floor(),f[3].floor()])
+}
+/// Factor only repeated subexpressions. Keep all adds, multiplies and
+/// rounding in the original order, including the unshifted first point.
+priv fn cartesian_corners(mut m:Machine,s:Stage,i:u64,
+    x:simd<f32,4>,y:simd<f32,4>,z:simd<f32,4>) -> [simd<f32,4>;8] {
+    let a = m.r[s.code[i+1].b]
+    let b = m.r[s.code[i].b]
+    let c = m.r[s.code[i+2].b]
+    let scale = m.r[s.code[i+4].b]
+    let x0 = (x+m.r[s.code[i+22].b])*a
+    let x1 = (x+m.r[s.code[i+8].b])*a
+    let y0 = (y+m.r[s.code[i+9].b])*b
+    let y1 = (y+m.r[s.code[i+23].b])*b
+    let z0 = (z+m.r[s.code[i+10].b])*c
+    let z1 = (z+m.r[s.code[i+52].b])*c
+    let p = x1+y0
+    let q = x0+y1
+    let r = x1+y1
+    [
+        hash_value(mut m,z*c+(x*a+y*b),scale),
+        hash_value(mut m,z0+p,scale),
+        hash_value(mut m,z0+q,scale),
+        hash_value(mut m,z0+r,scale),
+        hash_value(mut m,z1+(x0+y0),scale),
+        hash_value(mut m,z1+p,scale),
+        hash_value(mut m,z1+q,scale),
+        hash_value(mut m,z1+r,scale)
+    ]
 }

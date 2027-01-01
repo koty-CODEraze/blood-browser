@@ -159,14 +159,26 @@ app=dst/'pkg/app'
 for f in app.glob('*.blood'):f.unlink()
 def cut(s,*ranges,change={}):
  return ''.join(change.get(i,l.rstrip('\n'))+'\n' for i,l in enumerate(s.splitlines(True),1) if not any(lo<=i<=hi for lo,hi in ranges))
+# Remove CDP-only diagnostics in the pipe profile. Original line numbers
+# are checked by the per-file digests above. Browser-side DOM and role
+# computation used by page scripts are independent of the CDP AX endpoint.
 def edit(name,s):
+ if name=='cdp_nav':return cut(s,(95,95),(177,177))
+ if name=='cdp_dom':return cut(s,(365,367),(437,455)).replace(' | "DOM.markUndoableState"','')
+ if name=='cdp_runtime':return cut(s,(446,446))
+ if name=='cdp_session':return cut(s,(309,312))
+ if name=='cdp_net':return s.replace('c.trace.on || c.driver.session','c.driver.session')
+ if name=='control_sync':return cut(s,(36,36))
+ if name=='cdp_page':
+  s=s.replace('cover: Coverage { used: Set.new() }, trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, ','')
+  s=s.replace(' || c.trace.on && c.trace.session == n','')
  if name=='main':return s.replace('cdp_serve(move cfg)?','serve_profile(move cfg,"")?')
- if name=='cdp_front':return cut(s,(283,283),(286,286),(329,329),(515,515),(698,703),(732,732),(526,526),(528,541),(717,721),(828,828),(832,832),(835,845),(850,850),(891,898),(925,929),(959,975),(977,977),change={722:'            if peer < f.peers.len() && f.peers[peer].fd >= 0 {',901:'    let env: Vec<str> = []',949:'        let fd:i32 = 3',951:'        p.out = 4'})
- if name=='cdp_target':return cut(s,(51,51),(121,121),(128,128),(200,203),(367,377),change={75:'    let page = f.cfg.page.clone()'})
+ if name=='cdp_front':return cut(s,(659,668),(283,283),(286,286),(329,329),(515,515),(698,703),(732,732),(526,526),(528,541),(717,721),(828,828),(832,832),(835,845),(850,850),(891,898),(925,929),(959,975),(977,977),change={722:'            if peer < f.peers.len() && f.peers[peer].fd >= 0 {',901:'    let env: Vec<str> = []',949:'        let fd:i32 = 3',951:'        p.out = 4'})
+ if name=='cdp_target':return cut(s,(345,356),(51,51),(121,121),(128,128),(200,203),(367,377),change={75:'    let page = f.cfg.page.clone()'})
  if name=='cdp_download':return cut(s,(148,148),(170,170))
  if name=='cdp_frames':return cut(s,(244,244))
- if name=='cdp_page':return cut(s,(265,265),(269,269),(275,275),(328,337),(411,412),(422,422),(632,637),(646,654),change={631:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
- if name=='cdp_commands':return cut(s,(9,10),(14,18),(24,24),(57,60))
+ if name=='cdp_page':return cut(s,(41,42),(81,82),(127,127),(187,187),(426,433),(659,659),(674,679),(723,726),(728,729),(265,265),(269,269),(275,275),(328,337),(411,412),(422,422),(632,637),(646,654),change={631:'    if f[0] == FRAME_TOOL || f[0] == FRAME_DRIVER { c.damaged = true; return }'})
+ if name=='cdp_commands':return cut(s,(9,10),(14,18),(24,24),(34,34),(57,60))
  return s
 rx=re.compile(r'(?m)^(?:(?://[^\n]*|@[^\n]*)\n)*(?:(?:(?:pub|priv) )?(?:linear |shareable extern )?(fn|const|struct|enum|layer|service) (\w+(?:\.\w+)?)|test ")')
 func=set();units={};idx=collections.defaultdict(list)

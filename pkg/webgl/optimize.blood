@@ -248,7 +248,18 @@ priv fn optimize(mut s: Stage) {
                 if !grid_shape(s,u,at) { continue }
                 let interior = false
                 for j in at+1..at+107 { if landing[j] { interior = true; break } }
-                if !interior { s.code[at].op = .Grid }
+                if !interior {
+                    s.code[at].op = .Grid
+                    // The old Mul has no third input. Reserve c for the
+                    // checked Cartesian layout of this Grid instruction.
+                    s.code[at].c = if cartesian_offsets(s,at) { 1 } else { 0 }
+                    if at>=s.per_draw+28 && grid_loop(s,u,at-28) {
+                        let begin = at-28
+                        let entered = false
+                        for k in begin+1..begin+148 { if landing[k] {entered=true;break} }
+                        if !entered {s.code[begin].op = .GridLoop}
+                    }
+                }
             }
         }
     }
@@ -381,6 +392,68 @@ priv fn smooth_shape(s: Stage, u: Uses, i: u64, landing: [bool]) -> bool {
             !(last.op is .Mul) || last.a != square.dst || last.b != sub.dst { return false }
         for r in [x.a,scale.a,sub.a] {
             if u.writes[r]!=0 && u.at[r].to_u64()>=i && u.at[r].to_u64()<i+21 { return false }
+        }
+    }
+    true
+}
+
+/// Counted masked loop containing a cubic grid interpolation. No register
+/// or trip count assumptions. A jump to an internal PC still sees the
+/// original instructions. All writes and guard checks remain ordered.
+priv fn grid_loop(s:Stage, u:Uses, i:u64) -> bool {
+    if i+147>=s.code.len() {return false}
+    let c = s.code[i+147]
+    if !(c.op is .Repeat) || c.dst.to_u64()!=i || !(s.code[i].op is .ILt) ||
+        !(s.code[i+1].op is .Mul) || !(s.code[i+2].op is .Skip) ||
+        !(s.code[i+7].op is .Smooth3) || !(s.code[i+28].op is .Grid) {return false}
+    for d in 3..7 {if !(s.code[i+d].op is .Mov) {return false}}
+    for d in 137..140 {
+        if !(s.code[i+d].op is .Mad) || !(s.code[i+d+3].op is .Sel) {return false}
+    }
+    if !(s.code[i+135].op is .Mad) || !(s.code[i+136].op is .Sel) ||
+        !(s.code[i+143].op is .Mul) || !(s.code[i+144].op is .Sel) ||
+        !(s.code[i+145].op is .IAdd) || !(s.code[i+146].op is .Sel) { return false }
+    // The copied xyz coordinates feed the two floors and the subtraction.
+    // Each integral value feeds eight corners, each weight feeds two
+    // operands per mixed pair (four, two and one pair respectively).
+    for d in 0..3 {
+        let src = s.code[i+4+d].dst
+        let base = s.code[i+7+d].dst
+        let weight = s.code[i+25+d].dst
+        let axes:[u64;3]=[29,28,30]
+        let mixes:[u64;3]=[47,75,131]
+        if s.code[i+7+d].a!=src || s.code[i+axes[d]].a!=base ||
+            s.code[i+mixes[d]].b!=weight ||
+            u.kept[src] || u.ranged[src] || u.writes[src]!=1 || u.reads[src]!=3 ||
+            u.reads[base]!=8 || u.reads[weight]!=(8u32>>d.to_u32()) {return false}
+    }
+    for pos in [135u64,137,138,139,143,145] {
+        let sel = if pos>=137 && pos<140 {pos+3} else {pos+1}
+        if s.code[i+sel].b!=s.code[i+pos].dst || !private_chain(s,u,i+pos,1,99) {return false}
+    }
+    true
+}
+
+/// grid_shape already proved that offsets and coefficients are private
+/// immutable constants. Compare actual f32 bits, not register identities.
+/// The lower and upper offset on each axis can be any f32. Corner zero
+/// is evaluated without an offset, as in the uncombined instruction list.
+priv fn cartesian_offsets(s: Stage, i: u64) -> bool {
+    let positions: [u64;8] = [0,8,22,33,50,61,75,86]
+    let low: [u64;3] = [22,8,8]
+    let high: [u64;3] = [8,22,50]
+    for k in 1u32..8 {
+        let at = i+positions[k]
+        for d in 0u32..3 {
+            let refpos = if (k & (1 << d)) == 0 { low[d] } else { high[d] }
+            let a = s.code[at+d.to_u64()].b
+            let b = s.code[i+refpos+d.to_u64()].b
+            if s.seed[a].to_bits()!=s.seed[b].to_bits() { return false }
+        }
+        for d in [0u64,1,2,4] {
+            let a = s.code[at+3+d].b
+            let b = s.code[i+d].b
+            if s.seed[a].to_bits()!=s.seed[b].to_bits() { return false }
         }
     }
     true

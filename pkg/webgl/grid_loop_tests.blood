@@ -1,0 +1,84 @@
+namespace webgl
+
+/// Independent rectangular lattice with asymmetric non-unit offsets and
+/// signed-zero inputs. No shader IDs, dimensions, or fixed output colors.
+priv fn lattice_source() -> str {
+    """
+precision highp float;
+varying vec3 p;
+float hash3(vec3 v){ return fract(sin(dot(v,vec3(5.23,42.8,7.9)))*83.7); }
+float wave(vec3 z){
+    vec3 g=floor(z);
+    vec3 x=fract(z);
+    vec3 t=x*x*(3.4-2.17*x);
+    return mix(
+        mix(mix(hash3(g),hash3(g+vec3(1.2,0.4,0.5)),t.x),
+            mix(hash3(g+vec3(.3,1.7,.5)),hash3(g+vec3(1.2,1.7,.5)),t.x),t.y),
+        mix(mix(hash3(g+vec3(.3,.4,2.1)),hash3(g+vec3(1.2,.4,2.1)),t.x),
+            mix(hash3(g+vec3(.3,1.7,2.1)),hash3(g+vec3(1.2,1.7,2.1)),t.x),t.y),t.z);
+}
+float field(vec3 v){
+    float result=.17;
+    float weight=.71;
+    for(int layer=0;layer<7;layer++){
+        result+=weight*wave(v);
+        v=v*1.61+2.21;
+        weight*=.57;
+    }
+    return result;
+}
+void main(){
+    float gain=field(p);
+    gl_FragColor=vec4(gain,fract(gain),gain*.37,1.);
+}
+"""
+}
+
+test "counted lattice preserves vector results, signed zero, masks, failure and exact remaining fuel" {
+    let s=compile(lattice_source(),false)?
+    let reference=s.clone()
+    let at=0u64
+    for i in 0..s.code.len() { if s.code[i].op is .GridLoop {at=i;break} }
+    assert s.code[at].op is .GridLoop
+    assert s.code[at+28].op is .Grid && s.code[at+28].c==1
+    for op in mut reference.code {
+        if op.op is .GridLoop { op.op=.ILt }
+        if op.op is .Grid { op.op=.Dot3;op.c=0 }
+        if op.op is .OffsetHash { op.op=.Add }
+        if op.op is .Lerp { op.op=.Sub }
+        if op.op is .Smooth3 { op.op=.Floor }
+        if op.op is .Dot3 { op.op=.Mul }
+        if op.op is .SinFract { op.op=.Sin }
+    }
+    let a=machine(s)
+    let b=machine(reference)
+    for k in 0u32..512 {
+        let f=(k.to_f32()-271.0)*0.071
+        for v in s.vars {
+            if v.name!="p" {continue}
+            for d in 0u32..3 {
+                let input=std.simd.f32x4.from_array([f+d.to_f32(),-f,as_bits(2147483648),0.0])
+                a.r[v.v.at+d]=input
+                b.r[v.v.at+d]=input
+            }
+        }
+        let upper=s.code[at].b
+        let edge=std.simd.f32x4.from_array([as_bits(k%9),as_bits(3),as_bits(k%5),as_bits(0xffffffff)])
+        if k%2==0 { a.r[upper]=edge;b.r[upper]=edge }
+        else { a.r[upper]=splat(as_bits(7));b.r[upper]=a.r[upper] }
+        let fa:i64=if k%3==0 {s.code.len().to_i64()+8+(k%9).to_i64()*148-1} else {100000}
+        let fb=fa
+        let ok=run(mut a,s,Textures {},mut fa)
+        assert ok==run(mut b,reference,Textures {},mut fb)
+        assert fa==fb
+        if ok {
+            for c in 0u32..4 {for lane in 0..4 {
+                assert a.r[s.output+c].to_array()[lane].to_bits()==b.r[s.output+c].to_array()[lane].to_bits()
+            }}
+        }
+    }
+    // Alter one coefficient so a single common Cartesian dot no longer applies.
+    let index=s.code[at+28+8+3].b
+    s.seed[index]=13.4
+    assert !cartesian_offsets(s,at+28)
+}

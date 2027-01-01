@@ -59,3 +59,21 @@ Work-foreignUs is the accumulated duration of those solves. The cache keeps
 local geometry for one foreignObject at a time, keyed by document and style
 versions, font revision, scale, and viewport. Outer transforms and scrolling
 are applied to each read. A new outer solve invalidates all cached items.
+
+## Pipe profile boundary
+
+The dedicated build also excludes the remote accessibility tree inspector,
+heap object enumeration, trace and coverage state, inspector search and DOM
+editing commands. Those commands fail as unsupported. Page scripts still
+have normal DOM mutation, event handling and accessible role lookup. Run
+the profile checks with Node and playwright-core from the source checkout:
+
+```sh
+node tests/cdp/pipe-profile.mjs ../blood-e2e
+node tests/cdp/pipe-interpreter.mjs ../blood-e2e
+```
+
+The software shader VM recognizes a bounded interpolation loop only when
+the original operations, control flow and register uses match. It retains
+the original loop and fuel checks. Rectangular-grid subexpressions are
+shared only when the constant coefficient and offset bits agree.
