@@ -133,8 +133,16 @@ priv fn settle(mut rt: js.Runtime) {
     event_rejections(mut rt)
 }
 
+priv fn frame_elapsed(mut h:Host,mut mark:u64,key:str) {
+    if !h.tools.on { return }
+    let t = now()
+    h.clock.add(key,t.saturating_sub(mark)/1000)
+    mark = t
+}
+
 pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     let began = now()
+    let mark = began
     frame_state(mut rt.host)
     if !rt.host.platform.realm.timing.painted {
         if rt.host.platform.realm.timing.paint_at == 0.0 && has_content(rt.host.doc, rt.host.doc.root) { rt.host.platform.realm.timing.paint_at = elapsed_ms(rt.host) }
@@ -147,6 +155,7 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     scroll_events(mut rt)
     media_events(mut rt)
     motion_step(mut rt, stamp)
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-setup")
     let called = now()
     // Frame mechanics use the scheduler timestamp; callbacks receive the
     // document performance timestamp exactly once at the JS boundary.
@@ -155,6 +164,7 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
         timer_call(mut rt, .Animation, handle, callback_stamp) catch { js.Throw { v } => report_event_error(mut rt, v) }
         settle(mut rt)
     }
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-raf")
     let calls = now() - called
     if motion_waits(rt) {
         rt.host.ensure_style()
@@ -168,6 +178,7 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     // change was sampling an animation. Record the layout we actually measure,
     // or a watcher requests another frame just for that bump, forever.
     if watched(rt.host) { rt.host.layout_for("observers") }
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-prepare")
     // Consume this frame's dirtiness before any observer callbacks. A
     // callback may mutate the tree or observe a new target, even without
     // changing layout. after_task must then schedule another frame.
@@ -180,13 +191,16 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     if watched(rt.host) {
         resize_step(mut rt)
     }
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-resize")
     // What this frame plays or pauses counts from it. Were it to begin with the next one, it would be seen twice where
     // it starts, like something that stands still.
     begin_pending(mut rt.host, false)
     flush_notes(mut rt)
     if watched(rt.host) { intersection_step(mut rt, stamp) }
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-intersection")
     settle(mut rt)
     focus_fixup(mut rt)
+    frame_elapsed(mut rt.host,mut mark,"Work-frame-finish")
     let end = now()
     rt.host.scheduler.frames.insert(rt.host.at,(end,(end - began).saturating_sub(calls)))
 }

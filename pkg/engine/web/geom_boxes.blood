@@ -350,7 +350,7 @@ priv fn local_height(mut h:Host,n:base.NodeId,id:u32) -> Option<f32> {
     if h.font.phase is .Listing | .Indexing ||
         h.font.phase is .Off && h.io.waker is .Some(_) || h.db.has_pending_fonts() { return .None }
     let cache: view RowReads = h.view.row_reads
-    if cache.version == h.doc.version && cache.pass == h.view.style_pass &&
+    if !cache.sizes.is_empty() && cache.sizes[0].0.is_some() && cache.version == h.doc.version && cache.pass == h.view.style_pass &&
         cache.fonts == h.db.version && cache.scale == h.o.scale && cache.viewport == h.view.size {
         for item in cache.sizes { if item.0 == n { return .Some(item.1) } }
     }

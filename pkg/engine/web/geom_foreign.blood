@@ -2,7 +2,10 @@ namespace web
 
 priv struct ForeignMetrics { rect:base.Rect, size:Measured, client:base.Size }
 
-priv fn foreign_metrics(mut h:Host,n:base.NodeId) -> Option<ForeignMetrics> {
+@derive(Copy)
+priv struct ForeignSpace { owner:base.NodeId, r:base.Rect, matrix:base.Affine, scale:f32 }
+
+priv fn foreign_space(h:Host,n:base.NodeId) -> Option<ForeignSpace> {
     if n.is_none() || !(h.doc.at(n).kind is .Element) || h.doc.at(n).ns is .Svg { return .None }
     let owner = h.doc.at(n).parent
     while owner.is_some() && !(h.doc.at(owner).ns is .Svg) { owner = h.doc.at(owner).parent }
@@ -25,15 +28,97 @@ priv fn foreign_metrics(mut h:Host,n:base.NodeId) -> Option<ForeignMetrics> {
     if r.is_empty() { return .None }
     let matrix = box_matrix(h,b,layout.NONE).mul(svg).mul(moved(r.x,r.y))
     let scale = h.o.scale * std.f32.sqrt(std.f32.abs(matrix.a*matrix.d-matrix.b*matrix.c))
-    // Only solve on a DOM read that cannot use the published outer boxes.
-    // No raster work and no retained document-sized node table per thumbnail.
-    let tree = paint.foreign_tree(h.doc,owner,h.view.styles,mut h.db,r,scale)
-    if tree.cut { return .None }
-    if n.ix >= tree.of_node.len() { return .None }
+    .Some(ForeignSpace { owner,r,matrix,scale })
+}
+
+priv fn foreign_index(tree:layout.Tree,n:base.NodeId) -> u32 {
+    if tree.cut || n.ix >= tree.of_node.len() { return layout.NONE }
     let k = tree.of_node[n.ix]
-    if k == layout.NONE { return .None }
+    if k == layout.NONE || tree.boxes[k].kind is .Inline | .Text | .Break { return layout.NONE }
+    k
+}
+
+priv fn foreign_stable(h:Host) -> bool {
+    if h.view.layout_dirty || !h.view.styled || h.view.sheets_dirty || h.view.tree.cut ||
+        h.view.styles.version != h.doc.version || h.view.tree.version != h.doc.version ||
+        h.font.phase is .Listing | .Indexing || h.font.phase is .Off && h.io.waker is .Some(_) { return false }
+    h.view.layout_fonts == h.db.version && !h.db.has_pending_fonts()
+}
+
+// Local measurements only. The current SVG and scrolling transforms are always
+// recomputed, including on cache hits. A row under layout.row_height always
+// starts with a real node. Reserve a NO_NODE header for this second use of the
+// one-entry extent cache without changing the shape of Host.
+const FOREIGN_STRIDE:u64 = 14
+priv fn remember_foreign(mut values:Vec<(base.NodeId,f32)>,h:Host,tree:layout.Tree,k:u32,n:base.NodeId) {
     let x: view layout.LBox = tree.boxes[k]
-    if x.kind is .Inline | .Text | .Break { return .None }
+    let m = tree_matrix(h.view.styles,tree,k,layout.NONE,0.0,0.0)
+    let r = measured_box(h,n,x).rect
+    for v in [m.a,m.b,m.c,m.d,m.e,m.f,x.w,x.h,r.x,r.y,r.w,r.h,x.client_width(),x.h-x.border.t-x.border.b] {
+        values.push((n,v))
+    }
+}
+
+priv fn recall_foreign(h:Host,n:base.NodeId,matrix:base.Affine,i:u64) -> ForeignMetrics {
+    let v: view Vec<(base.NodeId,f32)> = h.view.row_reads.sizes
+    let m = base.Affine { a:v[i].1,b:v[i+1].1,c:v[i+2].1,d:v[i+3].1,e:v[i+4].1,f:v[i+5].1 }
+    let border = base.Size { w:v[i+6].1,h:v[i+7].1 }
+    let rect = base.Rect { x:v[i+8].1,y:v[i+9].1,w:v[i+10].1,h:v[i+11].1 }
+    let client = base.Size { w:v[i+12].1,h:v[i+13].1 }
+    let id = style_of(h,n)
+    let vertical = id != css.NO_STYLE && !(h.view.styles.texts[h.view.styles.pool[id].text].writing_mode is .HorizontalTb)
+    ForeignMetrics { rect:map_bounds(matrix.mul(m),base.Rect { x:0.0,y:0.0,w:border.w,h:border.h }),
+        size:Measured { rect,border,vertical },client }
+}
+
+priv fn foreign_metrics(mut h:Host,n:base.NodeId) -> Option<ForeignMetrics> {
+    let .Some(g) = foreign_space(h,n) else { return .None }
+    let viewport = base.Size { w:g.r.w,h:g.r.h }
+    let cache: view RowReads = h.view.row_reads
+    let same = cache.sizes.len() >= 2 && cache.sizes[0].0.is_none() && cache.sizes[1].0 == g.owner &&
+        cache.version == h.doc.version && cache.pass == h.view.style_pass && cache.fonts == h.db.version &&
+        cache.scale == g.scale && cache.viewport == viewport && foreign_stable(h)
+    if same {
+        let i:u64 = 2
+        while i+FOREIGN_STRIDE <= cache.sizes.len() {
+            if cache.sizes[i].0 == n {
+                let answer = recall_foreign(h,n,g.matrix,i)
+                if h.tools.on { h.clock.add("Work-foreignHits",1) }
+                return .Some(move answer)
+            }
+            i += FOREIGN_STRIDE
+        }
+    }
+    let began = if h.tools.on { now() } else { 0 }
+    let fonts = h.db.version
+    let tree = paint.foreign_tree(h.doc,g.owner,h.view.styles,mut h.db,g.r,g.scale)
+    if h.tools.on {
+        h.clock.add("Work-foreignSolves",1)
+        h.clock.add("Work-foreignUs",now().saturating_sub(began)/1000)
+    }
+    let k = foreign_index(tree,n)
+    if k == layout.NONE { return .None }
+    if fonts == h.db.version && foreign_stable(h) {
+        let sizes:Vec<(base.NodeId,f32)> = [(base.NO_NODE,0.0),(g.owner,0.0)]
+        remember_foreign(mut sizes,h,tree,k,n)
+        // Don't index a tree for a single read. Bound retained bytes and the
+        // cumulative cost of composing transforms on deeply nested layouts.
+        if same && tree.boxes.len() <= 4096 {
+            let budget:u32 = 32768
+            for j in 0..tree.boxes.len().to_u32() {
+                let node = tree.boxes[j].node
+                if node.is_none() || node == n || foreign_index(tree,node) != j { continue }
+                let a = j
+                while a != layout.NONE && budget != 0 { a = tree.boxes[a].origin; budget -= 1 }
+                if budget == 0 { break }
+                remember_foreign(mut sizes,h,tree,j,node)
+            }
+        }
+        h.view.row_reads = RowReads { version:h.doc.version,pass:h.view.style_pass,fonts,scale:g.scale,viewport,sizes:move sizes }
+        return .Some(recall_foreign(h,n,g.matrix,2))
+    }
+    let x: view layout.LBox = tree.boxes[k]
+    let matrix = g.matrix
     let local = tree_matrix(h.view.styles,tree,k,layout.NONE,0.0,0.0)
     .Some(ForeignMetrics { rect:map_bounds(matrix.mul(local),base.Rect { x:0.0,y:0.0,w:x.w,h:x.h }),
         size:measured_box(h,n,x),client:base.Size { w:x.client_width(),h:x.h-x.border.t-x.border.b } })

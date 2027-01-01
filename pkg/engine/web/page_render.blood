@@ -170,6 +170,8 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
     if absent && !h.o.check_layout { return false }
     h.paint_cache.forget_scene()
     if h.view.inline_reads.candidate != layout.NONE { h.view.inline_reads = InlineReads {} }
+    // Re-resolving font-relative lengths can update styles in place.
+    if !h.view.row_reads.sizes.is_empty() && h.view.row_reads.sizes[0].0.is_none() { h.view.row_reads = RowReads {} }
     h.fonts_ready()
     register_faces(mut h)
     // Each round loads the fonts the last one found missing; fallbacks can need another.

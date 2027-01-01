@@ -53,3 +53,9 @@ planes containing all three vertices, and mixed planes use normal clipping.
 Performance.getMetrics returns aggregate Work-* microseconds for tasks
 lasting at least 100 microseconds and Slow-* counts for tasks at least
 100 milliseconds long. These nested measurements are not additive.
+Work-frame-* reports frame phase durations in microseconds. Work-foreignHits
+and Work-foreignSolves count reused measurements and actual subtree solves.
+Work-foreignUs is the accumulated duration of those solves. The cache keeps
+local geometry for one foreignObject at a time, keyed by document and style
+versions, font revision, scale, and viewport. Outer transforms and scrolling
+are applied to each read. A new outer solve invalidates all cached items.

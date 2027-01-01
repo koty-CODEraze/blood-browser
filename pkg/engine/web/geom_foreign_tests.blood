@@ -11,3 +11,18 @@ test "foreignObject HTML reports local sizes, viewport bounds and observer updat
     assert run(mut rt,"sizes.join()") == "100,70"
     assert run(mut rt,"el.parentElement.parentElement.style.display='none';read()") == "0,0,0,0,0,0,false"
 }
+
+test "foreignObject updates local and transformed peer boxes across observers and owners" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.check_layout = true
+    lab(mut rt,"<!doctype html><body style='margin:0'><svg width='320' height='160' viewBox='0 0 160 80'><foreignObject x='5' y='3' width='80' height='60'><div id='a' style='width:50%;height:10px'></div><div id='b' style='width:30px;height:12px'></div></foreignObject><foreignObject x='90' width='60' height='60'><div id='c' style='width:50%;height:10px'></div></foreignObject></svg>")
+    assert run(mut rt,"var [a,b,c]=['a','b','c'].map(id=>document.getElementById(id)), batches=[]; function sizes(){return [a.offsetWidth,b.offsetWidth,b.getBoundingClientRect().y,c.offsetWidth,a.getBoundingClientRect().width].join()} sizes()") == "40,30,26,30,80"
+    assert run(mut rt,"var ro=new ResizeObserver(es=>{batches.push(es.map(e=>e.contentRect.width).join());if(batches.length===1)b.style.width='47px'}); ro.observe(a);ro.observe(b);ro.observe(c);sizes()") == "40,30,26,30,80"
+    run_frame(mut rt,[],16.0)
+    run_frame(mut rt,[],32.0)
+    assert run(mut rt,"ro.disconnect();batches.join('/')") == "40,30,30/47"
+    assert run(mut rt,"a.parentElement.setAttribute('width','90');a.style.height='15px';sizes()") == "45,47,36,30,90"
+    assert run(mut rt,"a.parentElement.style.display='none';sizes()") == "0,0,0,30,0"
+    assert run(mut rt,"a.parentElement.style.display='';sizes()") == "45,47,36,30,90"
+}
