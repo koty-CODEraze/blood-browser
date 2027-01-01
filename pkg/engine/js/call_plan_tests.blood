@@ -1,0 +1,53 @@
+namespace js
+
+test "packed call plan describes ordinary frames and is conservative for constructors and async" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let f = rt.eval_script("function f(a,b){let x=a+b;if(x>2)return x*2;return x-1} f(1,2);f", "frame-plan.js")?
+    let info = rt.funcs[rt.hidden(f,0).ix()]
+    assert info.call_plan & CALL_FRAME != 0
+    assert info.call_plan & CALL_PLAIN != 0
+    assert info.call_plan & CALL_SLOPPY != 0
+    assert ((info.call_plan >> 8) & 255) == info.prefix.to_u32()
+    assert info.call_plan >> 16 == rt.realm
+    let arrow = rt.eval_script("let g=(a,b)=>{let x=a+b;if(x>3)return x;return -x};g(2,4);g", "arrow-plan.js")?
+    assert rt.funcs[rt.hidden(arrow,0).ix()].call_plan & CALL_ARROW != 0
+    let asy = rt.eval_script("async function a(a,b){return a+b} a(1,2);a", "async-plan.js")?
+    assert rt.funcs[rt.hidden(asy,0).ix()].call_plan == 0
+    let gen = rt.eval_script("function* z(a){yield a} z(3);z", "gen-plan.js")?
+    assert rt.funcs[rt.hidden(gen,0).ix()].call_plan == 0
+}
+
+test "packed call plan preserves sloppy boxing, strict and lexical receivers, args, tail and throws" {
+    verify_script("""
+      function wrap(f,a,b){let n=f(a,b);return n;}
+      function sloppy(a,b){return [this===globalThis,arguments.length,a+b].join(',')}
+      function strict(a,b){'use strict';return [this===undefined,a+b].join(',')}
+      function method(a,b){return this.valueOf()+a+b}
+      let o={z:10,m(a,b){return this.z+a+b}};
+      let x=wrap(sloppy,1,2), y=wrap(strict,3,4), z=method.call(7,1,2), w=o.m(2,3);
+      function mk(){return (a,b)=>this.z+a+b}; let arrow=mk.call(o);
+      function recurse(fn,x){'use strict';return x?fn(fn,x-1):7}
+      let p=recurse(recurse,1000), e;
+      try{wrap(function(a,b){throw a+b},3,5)}catch(v){e=v}
+      [x,y,z,w,wrap(arrow,1,2),p,e].join('|')
+      """, "true,2,3|true,7|10|15|13|7|8")?
+}
+
+test "packed call plan tracks owning realm and survives gc" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let g = rt.create_realm()?
+    rt.define_global("other",g)
+    let result = rt.eval_script("""
+      let foreign=other.eval('(function(a,b){let c=a+b;return [this===globalThis,c]})');
+      function wrap(f,a,b){let r=f(a,b);return r;}
+      let v=wrap(foreign,3,4);
+      v[0] && v[1]===7 && v instanceof other.Array && !(v instanceof Array)
+      """, "realm-plan.js")?
+    assert result == TRUE
+    rt.collect()
+    rt.gc_stress = true
+    assert rt.eval_script("wrap(foreign,5,6)[1]", "gc-plan.js")? == Value.int(11)
+    assert rt.realm == 0
+}

@@ -9,6 +9,9 @@ pub struct Func {
     pub generator: bool, pub async_fn: bool
     /// Initial contiguous ARG instructions that frame setup can copy directly.
     pub prefix: u8 = 0
+    /// Immutable ordinary call entry: realm, argument prefix and receiver rule.
+    /// Zero until successfully compiled; moved/copied with its Unit and realm.
+    pub call_plan: u32 = 0
     pub callback: bool = false
     pub batch: u16 = 0
     pub reduction: u16 = 0
@@ -24,6 +27,11 @@ pub struct Func {
     /// Name of the captured `this` of a derived constructor, or NIL.
     pub this_name: u32 = NIL
 }
+priv const CALL_FRAME: u32 = 1
+priv const CALL_PLAIN: u32 = 2
+priv const CALL_ARROW: u32 = 4
+priv const CALL_MODULE: u32 = 8
+priv const CALL_SLOPPY: u32 = 16
 pub struct Unit {
     pub reusable: bool = false
     /// A CDP function expression script. Only its bytecode may be reused, within its realm.

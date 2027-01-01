@@ -501,6 +501,21 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
             }
         }
     }
+    // These facts are stable while this Func and its Unit are linked.
+    // A failed compile leaves call_plan zero; a disabled scalar plan may
+    // remain conservatively non-plain. No reference to a live object is cached.
+    if !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Method | .Arrow) {
+        let plan = CALL_FRAME | (rt.funcs[number].prefix.to_u32() << 8) | (rt.units[info.unit].realm << 16)
+        if rt.funcs[number].leaf == 0 && rt.funcs[number].expression.op == 0 &&
+            rt.funcs[number].reduction == 0 && rt.funcs[number].scalar == 0 {
+            plan |= CALL_PLAIN
+        }
+        if ast.kind is .Arrow {
+            plan |= CALL_ARROW
+            if rt.units[info.unit].tree.is_module { plan |= CALL_MODULE }
+        } else if !info.strict && info.index != 0 { plan |= CALL_SLOPPY }
+        rt.funcs[number].call_plan = plan
+    }
     rt.funcs[number].first_site = b.site_base
     rt.funcs[number].start = b.origin
     rt.funcs[number].end = b.here()

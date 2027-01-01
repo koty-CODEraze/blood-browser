@@ -1018,6 +1018,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 let kind = if f.is_object() { (rt.heap[f.ix()] >> 32).to_u8() } else { 0 }
                 if kind == CLASS_FUNCTION {
                     let n = rt.heap[f.ix() + 2].to_u32()
+                    let plan = rt.funcs[n].call_plan
+                    if plan & CALL_PLAIN == 0 {
                     if op != NEW && rt.units[rt.funcs[n].unit].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
                         fi < 16383 && rt.top.to_u64() + rt.funcs[n].regs.to_u64() <= rt.max_stack {
                         let from = (base + b + 2).to_u64()
@@ -1042,6 +1044,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         let v = scalar_call(mut rt, f, n, base + b + 2, c)?
                         if !v.is_empty() { record_hit(mut rt, n); rt.stack[dst] = v; continue }
                     }
+                    }
                     if op != NEW && frame.flags == 0 && rt.handlers.len() == frame.handler &&
                         rt.funcs[frame.func].strict && tail_return(rt.code, pc, a) {
                         // Never overwrite argument registers borrowed from our caller.
@@ -1059,20 +1062,17 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         // need no boxing. Match push_frame in the active realm.
                         // Publish the full frame before running any bytecode.
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
-                        if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
+                        let this = rt.stack[args+1]
+                        if op != NEW && plan & CALL_FRAME != 0 && fi < 15999 &&
                             end <= rt.max_stack && end <= rt.stack.len() &&
-                            rt.units[rt.funcs[n].unit].realm == rt.realm &&
-                            !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
-                            (rt.funcs[n].kind is .Normal | .Method | .Arrow) &&
-                            (rt.funcs[n].strict || rt.stack[args+1].is_object() ||
-                             rt.stack[args+1].is_nullish() || rt.funcs[n].kind is .Arrow) {
-                            let this = rt.stack[args+1]
-                            if rt.funcs[n].kind is .Arrow {
-                                this = if rt.units[rt.funcs[n].unit].tree.is_module { UNDEFINED } else { rt.global() }
-                            } else if !rt.funcs[n].strict && rt.funcs[n].index != 0 && this.is_nullish() {
+                            plan >> 16 == rt.realm &&
+                            (plan & CALL_SLOPPY == 0 || this.is_object() || this.is_nullish()) {
+                            if plan & CALL_ARROW != 0 {
+                                this = if plan & CALL_MODULE != 0 { UNDEFINED } else { rt.global() }
+                            } else if plan & CALL_SLOPPY != 0 && this.is_nullish() {
                                 this = rt.global()
                             }
-                            let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
+                            let copied = std.num.min((plan >> 8) & 255, c)
                             rt.stack[top] = UNDEFINED
                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
                             rt.stack[top+2] = this
