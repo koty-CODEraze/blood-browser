@@ -422,6 +422,11 @@ priv fn font_deadline(mut h: Host, until: u64) -> u64 {
 priv fn clear_web_fonts(mut h: Host) {
     if h.font.wants.is_empty() { return }
     h.font.wants.clear()
+    if h.db.clear_web() {
+        h.db.enter_document(h.at)
+        h.db.set_fixed_family(h.o.fixed_font)
+        return
+    }
     let bytes = h.db.save_index()
     let files: Map<str, (u64, i64)> = Map.new()
     for f in h.font.files { files.insert(f.path.clone(), (f.size, f.mtime)) }

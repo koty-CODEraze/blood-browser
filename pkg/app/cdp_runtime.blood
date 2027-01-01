@@ -157,10 +157,22 @@ priv fn settled(mut rt: js.Runtime, promise: js.Root, how: Give, n: u64, mut b: 
     if state == 1 { result_of(mut rt, r, how, mut b) } else { threw_of(mut rt, r, how, n, true, mut b) }
 }
 
+/// A pending promise in the current document needs no world switch, job checkpoint
+/// or serialization. rooted checks heap ownership. Open the original context as
+/// usual for other documents, stale handles and every completed result.
+priv fn still_pending(p: web.Page, w: PromiseWait) -> bool {
+    if w.doc != p.host.at { return false }
+    let ix = p.host.view.scripts.realm
+    if ix >= p.runtimes.len_linear() { return false }
+    let v = p.runtimes[ix].rooted(w.promise)
+    p.runtimes[ix].class_of(v) == js.CLASS_PROMISE && p.runtimes[ix].hidden(v, 0).bits == 0
+}
+
 /// Answer the commands whose promises have settled.
 priv fn check_waits(mut c: Cdp, mut p: web.Page) {
     let i: u64 = 0
     while i < c.waits.len() {
+        if still_pending(p, c.waits[i]) { i += 1; continue }
         let promise = c.waits[i].promise
         let how = c.waits[i].how.clone()
         let doc = c.waits[i].doc

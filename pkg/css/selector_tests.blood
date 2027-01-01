@@ -288,6 +288,23 @@ test ":has() finds children, siblings and deeper subjects where they can be, and
     }
 }
 
+test ":has() tries only the elements that its combinators can reach" {
+    let row = "<p><i><b></b></i></p>".repeat(200)
+    let doc = html.parse(std.bytes.of_str("<main><h1></h1>$row</main>"), html.Options {})
+    let h1 = query(doc, doc.root, parse_selector("h1")?, true)[0]
+    let main = doc.at(h1).parent
+    for (list, n, most) in [
+        ("h1:has(+ u)", h1, 8u32), ("h1:has(+ p + u)", h1, 8u32), ("h1:has(+ p > u)", h1, 8u32), ("h1:has(+ p u)", h1, 8u32)
+        ("h1:has(~ u)", h1, 210u32), ("main:has(> u)", main, 210u32), ("main:has(> p > u)", main, 410u32)
+    ] {
+        let s = parse_selector(list)?
+        let budget = Work { left:EACH }
+        assert !any_sel(doc, n, s, doc.root, 0, mut budget)
+        let used = EACH - budget.left
+        assert "$list ${if used <= most { most } else { used }}" == "$list $most"
+    }
+}
+
 test "the end of the text closes an attribute selector that is still open, as in Chrome" {
     for s in ["meta[name=\"description\"", "meta[name=\"description", "meta[name=description", "meta[name", "meta[name=\"description\" i", "p:not([class", "p:not(.a, [id=\"q\"", "*:is([name=\"d\""] {
         assert (try parse_selector(s)) is .Ok(_)

@@ -241,6 +241,31 @@ priv fn find_answers(d: dom.Document, s: Selector, depth: u32, mut budget: Work)
     budget.has.insert(s.uid, move out)
 }
 
+/// How far from the asker the last compound of an argument of `:has()` can be. The asker's next siblings, or
+/// its children, are the first level.
+@derive(Copy)
+priv struct HasSpan {
+    /// Elements of the first level.
+    beside:u32 = std.u32.MAX
+    /// Levels below the first.
+    below:u32 = 0
+}
+priv fn has_span(s: Selector) -> HasSpan {
+    let sib = s.parts[1].comb is '+' | '~'
+    let beside: u32 = 0
+    let down: u32 = 0
+    for i in 1..s.parts.len() {
+        match s.parts[i].comb {
+            '+' => if down == 0 && beside != std.u32.MAX { beside += 1 }
+            '~' => if down == 0 { beside = std.u32.MAX }
+            '>' => if down != std.u32.MAX { down += 1 }
+            _ => down = std.u32.MAX
+        }
+    }
+    if sib { return HasSpan { beside, below:down } }
+    HasSpan { below:if down == std.u32.MAX { down } else { down - 1 } }
+}
+
 priv fn relative_ok(d: dom.Document, n: base.NodeId, sub: SelectorList, depth: u32, mut budget: Work) -> bool {
     for s in sub.items {
         if s.parts.len() < 2 { continue }
@@ -258,14 +283,29 @@ priv fn relative_ok(d: dom.Document, n: base.NodeId, sub: SelectorList, depth: u
             }
             continue
         }
-        let root = if sib { d.at(n).parent } else { n }
+        let span = has_span(s)
         let i = if sib { d.at(n).next } else { d.at(n).first }
         let steps: u64 = 0
+        let passed: u32 = 0
+        let below: u32 = 0
         let found = false
         while i.is_some() && budget.left > 0 {
+            if below == 0 && d.at(i).kind is .Element {
+                if passed == span.beside { break }
+                passed += 1
+            }
             steps += 1
             if right(d, i, s, s.parts.len() - 1, n, depth, mut budget) { found = true; break }
-            i = d.next_in(i, root)
+            if below < span.below && d.at(i).first.is_some() {
+                i = d.at(i).first
+                below += 1
+                continue
+            }
+            while below > 0 && d.at(i).next.is_none() {
+                i = d.at(i).parent
+                below -= 1
+            }
+            i = d.at(i).next
         }
         if keep {
             let was = if budget.has.get_view(s.uid) is .Some(a) { if a.dear { std.u64.MAX } else { a.spent } } else { 0 }

@@ -16,9 +16,40 @@ pub struct FaceRule {
     pub written: Vec<(str, str)> = []
 }
 
+priv fn may_have_font_face(text: str) -> bool {
+    let b: [u8] = text
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        if b[i] != '@' { i += 1; continue }
+        i += 1
+        // Match `@font-face` ASCII case-insensitively, or any backslash-escaped at-keyword.
+        if i + 9 <= n {
+            let pat: [u8; 9] = b"font-face"
+            let ok = true
+            for k in 0..9u64 {
+                let c = b[i + k]
+                let lc = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+                if lc != pat[k] { ok = false; break }
+            }
+            if ok { return true }
+        }
+        let j = i
+        while j < n {
+            let c = b[j]
+            if c == '\\' { return true }
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 128 {
+                j += 1
+            } else { break }
+        }
+        i = j
+    }
+    false
+}
+
 priv fn face_rules(text: str, url: str) -> Vec<FaceRule> {
     let rules: Vec<FaceRule> = []
-    if !text.contains("@") { return rules }
+    if !may_have_font_face(text) { return rules }
     let s = css.tokenize(text)
     scan_faces(s, 0, s.toks.len().to_u32() - 1, url, [], 0, mut rules)
     rules

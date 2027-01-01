@@ -361,3 +361,16 @@ test "imports are looked for only where they may stand" {
     // What tokens alone can tell goes to the tokens.
     assert may_import("<!-- @import 'a.css';") && may_import("\u{FEFF}@import 'a.css';")
 }
+
+test "font-face pre-scan skips sheets without @font-face and keeps escapes" {
+    for text in ["", "@media (min-width: 600px) { .a { color: red } }", "@layer base; @keyframes k { from {} }", "p { content: 'font-face'; }"] {
+        assert !may_have_font_face(text) && face_rules(text, "https://x.test/").is_empty()
+    }
+    for text in [
+        "@FONT-FACE { font-family: A; src: url(a.woff2); }"
+        "@\\66 ont-face { font-family: A; src: url(a.woff2); }"
+        "@f\\6f nt-face { font-family: A; src: url(a.woff2); }"
+    ] {
+        assert may_have_font_face(text) && face_rules(text, "https://x.test/").len() == 1
+    }
+}
