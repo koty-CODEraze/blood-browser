@@ -105,10 +105,16 @@ pub fn Runtime.iterate_to_vec(mut rt: Runtime, v: Value) -> Vec<Value> fails { T
 }
 
 pub fn Runtime.iter_result(mut rt: Runtime, v: Value, done: bool) -> Value {
-    let o = rt.new_object()
-    rt.define(o, js.sym.VALUE, v)
-    rt.define(o, js.sym.DONE, Value.bool(done))
-    o
+    // A fresh iterator result is the ordinary literal {value, done}.
+    // Materialize its two data properties in insertion order using the
+    // same shape transitions as record literals, in the active realm.
+    let shape = rt.root_shape(rt.proto(P_OBJECT).ix(), CLASS_OBJECT, 0, 4)
+    shape = rt.shape_with(shape, js.sym.VALUE, PLAIN)
+    shape = rt.shape_with(shape, js.sym.DONE, PLAIN)
+    let o = rt.new_cell(shape)
+    rt.heap[o + 2] = v.bits
+    rt.heap[o + 3] = Value.bool(done).bits
+    Value.object(o)
 }
 
 priv fn install_iterators(mut rt: Runtime) {

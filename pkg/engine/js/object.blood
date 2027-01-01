@@ -257,11 +257,24 @@ pub fn Runtime.get_prop(mut rt: Runtime, o: u32, key: Key, receiver: Value) -> V
                 }
             }
             if rt.heap[at] & HF_LAZY != 0 && (class == CLASS_STATE || is_lazy_key(key)) { rt.unlazy(at) }
-            let shape = rt.shape_of(at)
-            let pos = rt.find_prop(shape, key)
+            // Inspect the live prefix only. A successor can extend this
+            // table without extending the receiver's own shape.
+            let shape = rt.heap[at].to_u32()
+            let shape_info = rt.shapes[shape]
+            let pos = if shape_info.count == 0 { NIL }
+            else if shape_info.count <= 4 {
+                let props = rt.tables[shape_info.table].props[0..shape_info.count.to_u64()]
+                if props[0].key == key.bits { 0u32 }
+                else if shape_info.count > 1 && props[1].key == key.bits { 1u32 }
+                else if shape_info.count > 2 && props[2].key == key.bits { 2u32 }
+                else if shape_info.count > 3 && props[3].key == key.bits { 3u32 }
+                else { NIL }
+            } else { rt.find_prop(shape, key) }
             if pos != NIL {
-                let p = rt.prop_at(shape, pos)
-                let v = rt.val(rt.slot_at(at, shape, p.slot))
+                let p = rt.tables[shape_info.table].props[pos]
+                let slot = if p.slot < shape_info.inline_slots.to_u32() { at + 2 + shape_info.hidden.to_u32() + p.slot }
+                    else { rt.slot_at(at, shape, p.slot) }
+                let v = Value { bits: rt.heap[slot] }
                 if p.flags & ACCESSOR == 0 { return v }
                 let g = rt.val(v.ix() + 1)
                 if (key == js.sym.CALLER || key == js.sym.ARGUMENTS) && g == rt.proto(F_THROW_TYPE_ERROR) && at == rt.proto(P_FUNCTION).ix() {

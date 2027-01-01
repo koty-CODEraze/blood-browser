@@ -303,8 +303,8 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
         }
         rt.put(item, v)
         let x = if predicate.method == NIL { EMPTY } else { predicate_value(mut rt, predicate, f, v) }
-        if x.is_empty() { x = rt.call_rooted(f, receiver, [v, Value.uint(i), o])? }
-        let yes = rt.truthy(x)
+        if x.is_empty() { x = callback_three(mut rt, f, receiver, v, Value.uint(i), o, true)? }
+        let yes = id != 20 && id != 24 && rt.truthy(x)
         match id {
             20 => {
                 if list_out != 0 { rt.list_set(list_out, i.to_u32(), x) }
@@ -567,4 +567,45 @@ priv fn join_bytes(mut rt: Runtime, array: Value, n: u32, separator: Value) -> V
         if count > 0 { std.buf.copy_within<u8>(mut rt.latin.items,to,at,count) }
     }
     string_cell(mut rt,start.to_u32(),len.to_u32(),false)
+}
+
+// Common three-argument calls from array callbacks and Proxy [[Get]].
+// Keep apply's argument publication order, depth checks, GC boundary and
+// new.target. Other realms, open calls and exotic callees stay on apply.
+priv fn callback_three(mut rt: Runtime, f: Value, receiver: Value, a: Value, b: Value, c: Value, rooted: bool) -> Value fails { Throw } {
+    if rt.open || rt.class_of(f) != CLASS_FUNCTION ||
+        (rt.worlds && rt.units[rt.funcs[rt.hidden(f, 0).ix()].unit].realm != rt.realm) {
+        if rooted { return rt.call_rooted(f, receiver, [a, b, c])? }
+        return rt.call(f, receiver, [a, b, c])?
+    }
+    let v = call_leaf(mut rt, f, [a, b, c], if rooted { receiver } else { EMPTY })
+    if !v.is_empty() { return v }
+    let collect = rooted && rt.no_gc == rt.entry.level + 1
+    let level = rt.no_gc
+    if collect { rt.no_gc -= 1 }
+    defer { rt.no_gc = level }
+    rt.tick()?
+    let top = rt.top
+    if rt.depth >= rt.max_depth || top.to_u64() + 5 > rt.max_stack ||
+        (rt.recursion_guard && rt.depth >= rt.native_limit) {
+        fail rt.range_error("Maximum call stack size exceeded")
+    }
+    if !collect { rt.no_gc += 1 }
+    let saved = rt.new_target
+    rt.depth += 1
+    rt.new_target = UNDEFINED
+    defer {
+        rt.top = top
+        rt.new_target = saved
+        rt.depth -= 1
+    }
+    rt.reserve_stack(top + 5)
+    rt.stack[top] = f
+    rt.stack[top + 1] = receiver
+    rt.stack[top + 2] = a
+    rt.stack[top + 3] = b
+    rt.stack[top + 4] = c
+    rt.top = top + 5
+    if collect && (rt.gc_due || rt.full_due || rt.gc_stress) { rt.safepoint() }
+    execute(mut rt, top, 3, UNDEFINED)?
 }

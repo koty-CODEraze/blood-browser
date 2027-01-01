@@ -60,3 +60,65 @@ test "comparators are asked in Chrome's order" {
 test "Array locale conversion always passes exactly locales and options" {
     verify_script("let o={}, a=[null,{toLocaleString(l,p){return arguments.length+':'+l+':'+(p===o)}}]; a.toLocaleString()+';'+a.toLocaleString('de',o,42)", ",2:undefined:false;,2:de:true")?
 }
+
+test "nested callback, proxy and delegation preserve roots, invariants and result identity" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.gc_stress = true
+    let ok = rt.eval_script("""
+        (() => {
+          const check = (v, msg) => { if (!v) throw new Error(msg); };
+          function typeError(f) {
+            try { f(); } catch (e) { return e instanceof TypeError; }
+            return false;
+          }
+          const a = [{v:1}, {v:2}, {v:3}], that = {}, seen = [];
+          const out = a.map(function (v,i,o) {
+            check(this===that && arguments.length===3 && o===a && new.target===undefined,'map frame');
+            if (i===0) {
+              delete a[1];
+              Object.defineProperty(a,'2',{get() { return {v:7}; }});
+            }
+            seen.push(i);
+            return {x:v.v};
+          },that);
+          check(seen.join()==='0,2' && out[0].x===1 && !(1 in out) && out[2].x===7,'array mutation');
+          const f = new Proxy(function (v) {return this.n+v;}, {
+            apply(t,r,x) { return Reflect.apply(t,r,x)+1; }
+          });
+          check([1].map(f,{n:3})[0]===5 && [2].map(f.bind({n:8}))[0]===11,'callee fallback');
+          const obj = {x:1}, handler = {get(t,k,r) {
+            check(this===handler && r===proxy && t===obj && arguments.length===3,'get frame');
+            return Reflect.get(t,k,r)+2;
+          }};
+          const proxy = new Proxy(obj,handler);
+          check(proxy.x===3,'ordinary');
+          handler.get = (t,k) => { Object.freeze(t); return 2; };
+          check(typeError(()=>proxy.x),'post getter freeze');
+          const setter = new Proxy({x:1},{set(t){Object.freeze(t);return true;}});
+          check(typeError(()=>Reflect.set(setter,'x',4)),'post setter freeze');
+          const nested = new Proxy(new Proxy({}, {getOwnPropertyDescriptor(){throw 17;}}),{get(){return 1;}});
+          let caught=0;
+          try { [1].forEach(()=>nested.x); } catch(e) { caught=e; }
+          check(caught===17 && [2].map(t=>t+3)[0]===5,'nested unwind');
+          const arr = Object.freeze([1]);
+          check(typeError(()=>new Proxy(arr,{get(){return 8;}})[0]),'index invariant');
+          const accessor=Object.defineProperty({},'x',{get:undefined});
+          check(typeError(()=>new Proxy(accessor,{get(){return 8;}}).x),'accessor invariant');
+          let steps = 0;
+          function* a1() { try { yield proxyValue; } finally { ++steps; } }
+          function* a2() { yield* a1(); }
+          const proxyValue={};
+          const it=a2(), first=it.next(), last=it.return(3);
+          check(first.value===proxyValue && !first.done && last.value===3 && last.done && steps===1,'delegation');
+          const d=Object.getOwnPropertyDescriptor(first,'value');
+          check(Object.keys(first).join()==='value,done' && d.writable && d.enumerable && d.configurable,'result flags');
+          check(Object.getPrototypeOf(first)===Object.prototype && first!==last && last!==it.next(),'result identity');
+          const raw = {done:false, value:123};
+          const custom = { [Symbol.iterator]() {return this;}, next() {return raw;} };
+          check((function*(){yield* custom;})().next()===raw,'custom next');
+          return true;
+        })()
+        """, "nested-callback.js")?
+    assert ok == TRUE
+}

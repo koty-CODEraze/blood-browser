@@ -133,7 +133,9 @@ priv fn save_frame(mut rt: Runtime, frame: Frame, g: Value, state: u32, pc: u32,
         rt.set_hidden(g, G_DATA, data)
     }
     let list = data.ix()
-    for i in 0u32..regs { rt.list_set(list, i, rt.stack[frame.base + i]) }
+    // Keep the traced list layout (header, then Value bits). Avoid a
+    // non-inlined list_set call per register on suspension.
+    for i in 0u32..regs { rt.heap[list + 1 + i] = rt.stack[frame.base + i].bits }
     for i in 0u32..count {
         let h = rt.handlers[frame.handler + i]
         let at = regs + i * 3
@@ -185,7 +187,8 @@ priv fn resume_frame(mut rt: Runtime, g: Value, mode: Value, input: Value) -> Va
     let saved = rt.hidden(g, G_COUNT).bits
     let live = (saved >> 16).to_u32()
     let count = (saved & 65535).to_u32()
-    for i in 0u32..live { rt.stack[base + i] = rt.list_get(list, i) }
+    // Restore the same live prefix. Register and list indices are checked.
+    for i in 0u32..live { rt.stack[base + i] = Value { bits: rt.heap[list + 1 + i] } }
     for i in live..regs { rt.stack[base + i] = UNDEFINED }
     for i in 0u32..count {
         let at = live + i * 3

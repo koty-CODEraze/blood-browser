@@ -170,9 +170,20 @@ priv fn proxy_access(mut rt: Runtime, o: u32, key: Key, receiver: Value, value: 
         return Value.bool(rt.set_prop(p.t.ix(), key, value, receiver)?)
     }
     let k = rt.key_value(key)
-    let v = if get { rt.call(p.f, p.h, [p.t, k, receiver])? } else { rt.call(p.f, p.h, [p.t, k, value, receiver])? }
+    let v = if get { callback_three(mut rt, p.f, p.h, p.t, k, receiver, false)? } else { rt.call(p.f, p.h, [p.t, k, value, receiver])? }
     if !get && !rt.truthy(v) { return FALSE }
     if p.far { return if get { v } else { TRUE } }
+    // Re-read the shape AFTER the trap, which may freeze or redefine
+    // the target. Skip materializing descriptors only for ordinary,
+    // non-lazy named properties with no possible fixed invariant.
+    let target = p.t.ix()
+    if !key.is_index() && rt.kind_of(target) == CLASS_OBJECT && rt.heap[target] & HF_LAZY == 0 {
+        let shape = rt.shape_of(target)
+        let pos = rt.find_prop(shape, key)
+        if pos == NIL || rt.prop_at(shape, pos).flags & CONFIGURABLE != 0 {
+            return if get { v } else { TRUE }
+        }
+    }
     if rt.get_own(p.t.ix(), key)? is .Some(d) && d.flags & CONFIGURABLE == 0 {
         if d.is_accessor() {
             if get && d.get.is_undefined() && !v.is_undefined() {

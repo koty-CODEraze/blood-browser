@@ -373,6 +373,17 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
     let pc = frame.pc
     loop {
         let ins = rt.code[pc]
+        // Copy short moves and constants in bytecode order without a
+        // second trip through general operand decoding. Bit 7 excludes
+        // wide forms. Neither operation calls, branches or consumes fuel.
+        while ins & 255 <= LOAD {
+            let to = base + ((ins >> 8) & 255)
+            if ins & 255 == MOV {
+                rt.stack[to] = rt.stack[base + ((ins >> 16) & 255)]
+            } else { rt.stack[to] = rt.consts[ins >> 16] }
+            pc += 1
+            ins = rt.code[pc]
+        }
         pc += 1
         let op = ins & 127
         let a = (ins >> 8) & 255
@@ -452,7 +463,15 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     19 => Value.bool(left >= right)
                     _ => EMPTY
                 }
-            } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
+            } else if k >= 12 && k < 16 {
+                // Number pairs (including NaN and signed zero) went through
+                // the numeric rules above. Avoid a call for equal handles,
+                // object pairs and strict comparisons across distinct tags.
+                if x.bits == y.bits { result = Value.bool(k & 1 == 0) }
+                else if (k >= 14 && x.bits >> 48 != y.bits >> 48) || (x.is_object() && y.is_object()) {
+                    result = Value.bool(k & 1 != 0)
+                } else { result = quick_equal(rt, k, x, y) }
+            }
             if result.is_empty() {
                 rt.frames[fi].pc = pc
                 result = binary(mut rt, k, x, y)?
